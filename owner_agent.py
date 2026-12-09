@@ -1,8 +1,11 @@
+
 """Owner-led intake and evidence collection; no language model required."""
 import re
 from agent import VehicleHealthAgent
 from diagnostic_knowledge import HYPOTHESES, TOOLS
-from diagnostics import lookup_codes
+from diagnostics import lookup_codes, compare_sensor
+from data_loader import SENSORS
+import math
 
 
 def suggest_system(text):
@@ -89,3 +92,22 @@ class OwnerAgent(VehicleHealthAgent):
             if action not in self.used:
                 self.missing.append(action)
         self.finish(False)
+
+    def run_available(self, evidence=None, measurements=None):
+        """Collect supplied records in the agent-selected order, never invent missing data."""
+        evidence = evidence or {}
+        for key, value in (measurements or {}).items():
+            if key in SENSORS and isinstance(value, (int, float)) and math.isfinite(value):
+                self.observations.append({'action':'reference_comparison', 'sensor':key,
+                                          **compare_sensor(self.reference, key, value)})
+                self.log(f'Compared owner-supplied {key} with dataset; not a vehicle-specific limit.')
+        for _ in range(30):
+            if self.status == 'investigating':
+                self.advance()
+            elif self.status == 'awaiting_evidence':
+                outcome = evidence.get(self.pending, 'unavailable')
+                allowed = TOOLS[self.system][self.pending][3]
+                self.answer(outcome if outcome in allowed else 'unavailable')
+            else:
+                break
+        return self.conclusion
