@@ -1,9 +1,11 @@
 
 from pathlib import Path
 
+import math
 import tempfile
 import uuid
 
+import pandas as pd
 import streamlit as st
 
 from simulator import (
@@ -22,37 +24,47 @@ from evaluation import (
     cost_benchmark
 )
 
+from diagnostic_knowledge import (
+    SYSTEMS,
+    CALIBRATION_DAYS
+)
 
-# --------------------------------------------------
+from intervention import compare_intervention
+
+
+# ==================================================
 # APPLICATION CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 st.set_page_config(
-
-    page_title="Vehicle Intelligence Research",
-
-    layout="wide"
+    page_title="Vehicle Intelligence",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-st.title(
-    "Vehicle Intelligence and Longevity"
-)
+TEAL = "#2DD4BF"
+AMBER = "#FBBF24"
+RED = "#F87171"
+GRAY = "#94A3B8"
 
-st.caption(
-    "Cooperative autonomous agents | No generative AI"
-)
+LABELS = {
+    "coolant_temp": "Coolant temperature (°C)",
+    "oil_pressure": "Oil pressure (bar)"
+}
 
-st.warning(
-    "Research simulation only. All vehicle histories, "
-    "population outcomes, thresholds, prices and "
-    "intervention effects are synthetic assumptions. "
-    "Do not use for real vehicle decisions."
-)
+PAGES = [
+    "Overview",
+    "Monitoring",
+    "Collective intelligence",
+    "Longevity",
+    "Learning history",
+    "Research laboratory"
+]
 
 
-# --------------------------------------------------
+# ==================================================
 # SESSION MEMORY
-# --------------------------------------------------
+# ==================================================
 
 if "memory_path" not in st.session_state:
 
@@ -68,43 +80,383 @@ memory = Memory(
 )
 
 
-# --------------------------------------------------
-# APPLICATION SECTIONS
-# --------------------------------------------------
+# ==================================================
+# COCKPIT GAUGES
+# ==================================================
 
-monitor_tab, experiment_tab = st.tabs([
+def gauge(
+    label,
+    value,
+    maximum,
+    display,
+    scale
+):
 
-    "Vehicle investigation",
+    if value is None:
 
-    "Research evaluation"
-])
+        st.metric(
+            label,
+            "Not available"
+        )
+
+        return
+
+    ratio = max(
+        0,
+        min(1, value / maximum)
+    )
+
+    svg = f'''
+    <svg xmlns="http://www.w3.org/2000/svg"
+         viewBox="0 0 250 145">
+
+        <path d="M35 105 A90 90 0 0 1 215 105"
+              fill="none"
+              stroke="#334155"
+              stroke-width="12"
+              stroke-linecap="round"/>
+
+        <path d="M35 105 A90 90 0 0 1 215 105"
+              fill="none"
+              stroke="{TEAL}"
+              stroke-width="12"
+              pathLength="100"
+              stroke-dasharray="{ratio*100} 100"/>
+
+        <text x="125" y="88"
+              fill="#F1F5F9"
+              text-anchor="middle"
+              font-family="sans-serif"
+              font-size="28"
+              font-weight="600">
+              {display}
+        </text>
+
+        <text x="125" y="111"
+              fill="{GRAY}"
+              text-anchor="middle"
+              font-family="sans-serif"
+              font-size="12">
+              {label}
+        </text>
+
+        <text x="125" y="137"
+              fill="{GRAY}"
+              text-anchor="middle"
+              font-family="sans-serif"
+              font-size="10">
+              {scale}
+        </text>
+
+    </svg>
+    '''
+
+    st.image(
+        svg,
+        width=250
+    )
 
 
-# --------------------------------------------------
-# VEHICLE INVESTIGATION
-# --------------------------------------------------
+# ==================================================
+# COLLECTIVE INTELLIGENCE NETWORK
+# ==================================================
 
-with monitor_tab:
+def network(
+    total,
+    failures,
+    excluded
+):
+
+    svg = [
+
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'viewBox="0 0 420 245">'
+    ]
+
+    groups = [
+
+        (
+            86,
+            68,
+            total - failures,
+            TEAL,
+            "No target failure"
+        ),
+
+        (
+            334,
+            68,
+            failures,
+            AMBER,
+            "Target failures"
+        ),
+
+        (
+            210,
+            195,
+            excluded,
+            GRAY,
+            "Outside cohort"
+        )
+    ]
+
+    for x, y, count, color, label in groups:
+
+        svg.append(
+
+            f'<path d="M210 100 L{x} {y}" '
+            f'stroke="{color}" opacity=".55"/>'
+        )
+
+        if count:
+
+            for i in range(8):
+
+                angle = i * math.pi / 4
+
+                px = x + 33 * math.cos(angle)
+
+                py = y + 33 * math.sin(angle)
+
+                svg.append(
+
+                    f'<path d="M{x} {y} L{px} {py}" '
+                    f'stroke="{color}" opacity=".35"/>'
+                )
+
+                svg.append(
+
+                    f'<circle cx="{px}" cy="{py}" '
+                    f'r="3.5" fill="{color}"/>'
+                )
+
+        svg.append(
+
+            f'<circle cx="{x}" cy="{y}" r="18" '
+            f'fill="#172334" stroke="{color}"/>'
+        )
+
+        svg.append(
+
+            f'<text x="{x}" y="{y+4}" '
+            f'text-anchor="middle" fill="{color}" '
+            f'font-size="12">{count}</text>'
+        )
+
+        ly = y - 43 if y < 100 else y + 48
+
+        svg.append(
+
+            f'<text x="{x}" y="{ly}" '
+            f'text-anchor="middle" fill="{GRAY}" '
+            f'font-size="11">{label}</text>'
+        )
+
+    svg.append(
+
+        f'<circle cx="210" cy="100" r="38" '
+        f'fill="#153B40" stroke="{TEAL}" '
+        f'stroke-width="2"/>'
+    )
+
+    svg.append(
+
+        f'<text x="210" y="99" '
+        f'text-anchor="middle" fill="#F1F5F9" '
+        f'font-size="24">{total}</text>'
+    )
+
+    svg.append(
+
+        f'<text x="210" y="114" '
+        f'text-anchor="middle" fill="{GRAY}" '
+        f'font-size="9">COMPARABLE</text></svg>'
+    )
+
+    st.image(
+        "".join(svg),
+        use_container_width=True
+    )
+
+    st.caption(
+
+        "Cluster diagram. Satellite dots are "
+        "representative, not individual vehicles."
+    )
+
+
+# ==================================================
+# MONITORING VISUALIZATIONS
+# ==================================================
+
+def sensor_chart(
+    frame,
+    sensor,
+    baseline=None,
+    threshold=None
+):
+
+    chart = frame.pivot(
+
+        index="day",
+
+        columns="condition",
+
+        values=sensor
+    )
+
+    if baseline:
+
+        chart["Idle baseline"] = (
+
+            baseline["idle"][sensor]["center"]
+        )
+
+    if threshold is not None:
+
+        chart["Simulated limit"] = threshold
+
+    st.caption(
+        LABELS[sensor]
+    )
+
+    st.line_chart(
+        chart,
+        height=260
+    )
+
+
+def first_report(
+    reports,
+    system
+):
+
+    return next(
+
+        (
+
+            r for r in reports
+
+            if r["alert"]["system"] == system
+        ),
+
+        None
+    )
+
+
+def lead_time(
+    reports,
+    system
+):
+
+    relevant = [
+
+        r["alert"]
+
+        for r in reports
+
+        if r["alert"]["system"] == system
+    ]
+
+    early = next(
+
+        (
+
+            a["day"]
+
+            for a in relevant
+
+            if not a["urgent"]
+        ),
+
+        None
+    )
+
+    limit = next(
+
+        (
+
+            a["day"]
+
+            for a in relevant
+
+            if a["urgent"]
+        ),
+
+        None
+    )
+
+    return (
+
+        limit - early
+
+        if early is not None
+        and limit is not None
+
+        else None
+    )
+
+
+# ==================================================
+# SIDEBAR NAVIGATION
+# ==================================================
+
+st.sidebar.title(
+    "VEHICLE INTELLIGENCE"
+)
+
+st.sidebar.caption(
+    "Autonomous health and longevity"
+)
+
+page = st.sidebar.radio(
+
+    "Workspace",
+
+    PAGES,
+
+    label_visibility="collapsed"
+)
+
+engineering = st.sidebar.toggle(
+
+    "Engineering view",
+
+    value=False
+)
+
+st.sidebar.divider()
+
+st.sidebar.caption(
+    "SIMULATION ONLY"
+)
+
+
+# ==================================================
+# ADVANCED SIMULATION SETTINGS
+# ==================================================
+
+with st.sidebar.expander(
+    "Simulation settings"
+):
 
     scenario = st.selectbox(
 
-        "Simulation scenario",
+        "Scenario",
 
         SCENARIOS,
 
-        format_func=lambda x: x.title()
+        format_func=str.title
     )
 
-    col1, col2, col3 = st.columns(3)
+    platform = st.selectbox(
 
-    platform = col1.selectbox(
-
-        "Synthetic vehicle platform",
+        "Synthetic platform",
 
         ["A", "B"]
     )
 
-    mileage = col2.number_input(
+    mileage = st.number_input(
 
         "Mileage (mi)",
 
@@ -115,19 +467,6 @@ with monitor_tab:
         100000,
 
         step=1000
-    )
-
-    budget = col3.number_input(
-
-        "Illustrative budget ($)",
-
-        0,
-
-        10000,
-
-        500,
-
-        step=50
     )
 
     seed = st.number_input(
@@ -141,339 +480,1000 @@ with monitor_tab:
         42
     )
 
+    budget = st.number_input(
 
-    if st.button(
+        "Planning budget ($)",
 
-        "Run autonomous investigation",
+        0,
 
-        type="primary"
-    ):
+        10000,
 
-        vid = uuid.uuid4().hex
+        500,
 
-        frame = vehicle_stream(
+        step=50
+    )
 
-            scenario,
+    st.caption(
 
-            seed,
+        "The budget affects planning only, "
+        "not monitoring or safety."
+    )
 
-            vid
-        )
+start = st.sidebar.button(
 
-        coordinator = Coordinator(
+    "Run investigation",
 
-            vid,
+    type="primary",
 
-            fleet_data(),
+    use_container_width=True
+)
 
-            memory,
 
-            platform,
+# ==================================================
+# MAIN HEADER
+# ==================================================
 
-            mileage,
+st.title(page)
 
-            budget
-        )
+st.caption(
+
+    "Cooperative autonomous agents · "
+    "No Generative AI"
+)
+
+st.caption(
+
+    "Research simulation. Synthetic readings, "
+    "thresholds, outcomes, costs and risks. "
+    "Not for real vehicle decisions."
+)
+
+
+# ==================================================
+# LIVE AGENT ACTIVITY
+# ==================================================
+
+if start:
+
+    vid = uuid.uuid4().hex
+
+    frame = vehicle_stream(
+
+        scenario,
+
+        seed,
+
+        vid
+    )
+
+    fleet = fleet_data()
+
+    coordinator = Coordinator(
+
+        vid,
+
+        fleet,
+
+        memory,
+
+        platform,
+
+        mileage,
+
+        budget
+    )
+
+    with st.status(
+
+        "Agents investigating...",
+
+        expanded=True
+
+    ) as status:
+
+        def show_event(event):
+
+            st.write(
+
+                f"Day {event['day']} · "
+                f"{event['agent']}: "
+                f"{event['task']}"
+            )
 
         reports = coordinator.run(
-            frame
+
+            frame,
+
+            on_event=show_event
         )
 
-        st.session_state.run = {
+        status.update(
 
-            "frame": frame,
+            label="Investigation complete",
 
-            "coordinator": coordinator,
+            state="complete",
 
-            "reports": reports,
+            expanded=False
+        )
 
-            "scenario": scenario,
+    st.session_state.run = {
 
-            "seed": seed,
+        "frame": frame,
 
-            "vehicle": vid,
+        "coordinator": coordinator,
 
-            "feedback": None
-        }
+        "reports": reports,
+
+        "scenario": scenario,
+
+        "seed": seed,
+
+        "vehicle": vid,
+
+        "feedback": None,
+
+        "platform": platform,
+
+        "mileage": mileage,
+
+        "budget": budget,
+
+        "fleet_count": len(fleet)
+    }
 
 
-    # ----------------------------------------------
-    # INVESTIGATION RESULTS
-    # ----------------------------------------------
+# ==================================================
+# CURRENT RESEARCH SESSION
+# ==================================================
 
-    if "run" in st.session_state:
+run = st.session_state.get("run")
 
-        run = st.session_state.run
+if (
 
-        f = run["frame"]
+    page != "Research laboratory"
 
-        reports = run["reports"]
+    and run is None
+):
+
+    st.info(
+
+        "Choose a scenario in Simulation settings "
+        "and run an investigation to begin."
+    )
+
+    st.stop()
+
+if run is not None:
+
+    f = run["frame"]
+
+    reports = run["reports"]
+
+    st.caption(
+
+        f"Completed run: "
+        f"{run['scenario'].title()} · "
+
+        f"Platform {run['platform']} · "
+
+        f"{run['mileage']:,} mi · "
+
+        f"Seed {run['seed']}"
+    )
+
+    systems = list(
+
+        dict.fromkeys(
+
+            r["alert"]["system"]
+
+            for r in reports
+        )
+    )
+
+    primary = (
+
+        systems[0]
+
+        if systems
+
+        else "cooling"
+    )
+
+
+# ==================================================
+# PAGE 1 — OVERVIEW
+# ==================================================
+
+if page == "Overview":
+
+    urgent = [
+
+        r for r in reports
+
+        if r["alert"]["urgent"]
+    ]
+
+    if run["feedback"] is True:
+
+        st.success(
+
+            "Post-repair stability observed in "
+            "simulation. Historical alerts "
+            "remain below."
+        )
+
+    elif urgent:
+
+        st.error(
+
+            "Urgent simulated safety-limit event "
+            "detected. Professional inspection "
+            "takes priority."
+        )
+
+    elif reports:
+
+        st.warning(
+
+            "Persistent deterioration detected. "
+            "Investigation recommended."
+        )
+
+    else:
+
+        st.success(
+
+            "No persistent abnormality or simulated "
+            "safety-limit event detected."
+        )
+
+    first = first_report(
+        reports,
+        primary
+    )
+
+    lead = lead_time(
+        reports,
+        primary
+    )
+
+    p = (
+
+        first["population"]["probability"]
+
+        if first
+
+        else None
+    )
+
+    a, b = st.columns(2)
+
+    with a:
+
+        with st.container(border=True):
+
+            gauge(
+
+                "Early detection",
+
+                lead,
+
+                79,
+
+                f"{lead} days",
+
+                "0–79 day simulation scale"
+            )
+
+    with b:
+
+        with st.container(border=True):
+
+            gauge(
+
+                "90-day cohort risk",
+
+                p,
+
+                1,
+
+                f"{p:.1%}"
+                if p is not None
+                else "",
+
+                "0–100% · modeled"
+            )
+
+    if reports:
+
+        latest = (
+
+            urgent[-1]
+
+            if urgent
+
+            else reports[-1]
+        )
 
         st.subheader(
-            f"Completed scenario: "
-            f"{run['scenario'].title()}"
+            "Recommended action"
+        )
+
+        st.write(
+
+            latest["investigation"][
+                "recommended_check"
+            ]
         )
 
         st.caption(
 
-            "First 24 days: known-normal synthetic "
-            "baseline. Remaining days: autonomous "
-            "monitoring."
+            f"Historical simulation event · "
+
+            f"Day {latest['alert']['day']}"
         )
 
+    st.subheader(
+        "Health trend"
+    )
 
-        # ------------------------------------------
-        # SENSOR VISUALIZATIONS
-        # ------------------------------------------
+    sensor_chart(
 
-        sensors = [
+        f,
 
-            (
-                "coolant_temp",
-                "Coolant temperature (°C)"
-            ),
+        SYSTEMS[primary]["sensor"]
+    )
 
-            (
-                "oil_pressure",
-                "Oil pressure (bar)"
+    st.caption(
+
+        "Explore the agent pages for evidence, "
+        "population context and intervention options."
+    )
+
+
+# ==================================================
+# PAGE 2 — INDIVIDUALIZED MONITORING
+# ==================================================
+
+elif page == "Monitoring":
+
+    day = st.slider(
+
+        "Replay through day",
+
+        int(f.day.min()),
+
+        int(f.day.max()),
+
+        int(f.day.max()),
+
+        key=f"day-{run['vehicle']}"
+    )
+
+    subset = f[f.day <= day]
+
+    past = [
+
+        r for r in reports
+
+        if r["alert"]["day"] <= day
+    ]
+
+    if day < CALIBRATION_DAYS:
+
+        st.info(
+
+            "Learning the normal operating baseline."
+        )
+
+    elif any(
+
+        r["alert"]["urgent"]
+
+        for r in past
+    ):
+
+        st.error(
+
+            "Simulated safety-limit event reached."
+        )
+
+    elif past:
+
+        st.warning(
+
+            "Persistent deviation detected; "
+            "investigation initiated."
+        )
+
+    else:
+
+        st.success(
+
+            "No persistent abnormality reported "
+            "by this point."
+        )
+
+    system = st.radio(
+
+        "System",
+
+        list(SYSTEMS),
+
+        index=list(SYSTEMS).index(primary),
+
+        horizontal=True,
+
+        format_func=str.title
+    )
+
+    sensor = SYSTEMS[system]["sensor"]
+
+    baseline = None
+
+    if day >= CALIBRATION_DAYS - 1:
+
+        baseline = memory.read(
+
+            run["vehicle"],
+
+            "baseline"
+
+        )[0]["data"]
+
+    sensor_chart(
+
+        subset,
+
+        sensor,
+
+        baseline,
+
+        SYSTEMS[system]["limit"]
+    )
+
+    for r in past:
+
+        if r["alert"]["system"] == system:
+
+            st.write(
+
+                f"Day {r['alert']['day']} — "
+
+                f"{r['investigation']['recommended_check']}"
             )
-        ]
 
-        for sensor, title in sensors:
-
-            st.write(title)
-
-            chart = f.pivot(
-
-                index="day",
-
-                columns="condition",
-
-                values=sensor
-            )
-
-            st.line_chart(chart)
-
-
-        # ------------------------------------------
-        # AGENT FINDINGS
-        # ------------------------------------------
-
-        if not reports:
-
-            st.success(
-
-                "No persistent deviation or simulated "
-                "safety-limit event detected."
-            )
-
-        for report in reports:
-
-            a = report["alert"]
-
-            p = report["population"]
-
-            plan = report["plan"]
-
-            event_type = (
-
-                "Safety limit"
-
-                if a["urgent"]
-
-                else "Persistent deviation"
-            )
-
-            with st.expander(
-
-                f"Day {a['day']} | "
-                f"{a['system'].title()} | "
-                f"{event_type}",
-
-                expanded=True
-            ):
-
-
-                # AGENT 1
-
-                st.markdown(
-                    "**Agent 1 — Individual monitoring**"
-                )
+            if engineering:
 
                 st.dataframe(
 
-                    a["readings"],
+                    r["alert"]["readings"],
 
                     hide_index=True
                 )
 
-                st.write(
+    st.caption(
 
-                    "Suggested investigation:",
-
-                    report["investigation"][
-                        "recommended_check"
-                    ]
-                )
+        "Replay shows only measurements and alerts "
+        "available by the selected day."
+    )
 
 
-                # AGENT 2
+# ==================================================
+# PAGE 3 — COLLECTIVE INTELLIGENCE
+# ==================================================
 
-                st.markdown(
-                    "**Agent 2 — Collective intelligence**"
-                )
+elif page == "Collective intelligence":
 
-                st.write(
+    if not reports:
 
-                    f"{p['failures']} failures among "
-                    f"{p['vehicles']} comparable "
-                    f"synthetic vehicles "
-                    f"({p['scope']})."
-                )
+        st.info(
 
-                if p["probability"] is not None:
+            "No anomaly triggered a population "
+            "investigation in this run."
+        )
 
-                    st.metric(
+        st.stop()
 
-                        "Smoothed 90-day cohort risk",
+    system = st.radio(
 
-                        f"{p['probability']:.1%}"
-                    )
+        "Investigated system",
 
+        systems,
 
-                # AGENT 3
+        horizontal=True,
 
-                st.markdown(
-                    "**Agent 3 — Lifespan optimization**"
-                )
+        format_func=str.title
+    )
 
-                st.write(
+    r = first_report(
+        reports,
+        system
+    )
 
-                    plan["action"]
-                    .replace("_", " ")
-                    .capitalize(),
+    p = r["population"]
 
-                    "—",
+    n = p["vehicles"]
 
-                    plan["reason"]
-                )
+    k = p["failures"]
 
-                if plan["options"]:
+    excluded = run["fleet_count"] - n
 
-                    st.caption(
+    left, right = st.columns([3, 2])
 
-                        "Modeled estimates only; "
-                        "inspection precedes any repair."
-                    )
+    with left:
 
-                    st.dataframe(
+        with st.container(border=True):
 
-                        plan["options"],
-
-                        hide_index=True
-                    )
-
-                    st.write(
-
-                        "Assumed failure-free days "
-                        "over 90 days:",
-
-                        round(
-
-                            plan["reliability"][
-                                "failure_free_days"
-                            ],
-
-                            1
-                        )
-                    )
-
-
-                # DECISION TRACE
-
-                with st.container():
-
-                    st.caption(
-
-                        "Decision trace: "
-
-                        + " → ".join(
-                            report["trace"]
-                        )
-                    )
-
-
-        # ------------------------------------------
-        # POST-REPAIR FEEDBACK
-        # ------------------------------------------
-
-        if (
-
-            reports
-
-            and run["scenario"] in (
-                "cooling",
-                "oil"
+            network(
+                n,
+                k,
+                excluded
             )
-        ):
 
-            if st.button(
+    with right:
 
-                "Simulate documented repair "
-                "and verify outcome",
+        st.metric(
+            "Comparable records",
+            n
+        )
 
-                disabled=run["feedback"] is not None
-            ):
+        st.metric(
+            "Recorded target failures",
+            k
+        )
 
-                post = vehicle_stream(
+        st.metric(
 
-                    run["scenario"],
+            "90-day cohort risk",
 
-                    run["seed"],
+            f"{p['probability']:.1%}"
 
-                    run["vehicle"],
+            if p["probability"] is not None
 
-                    repaired=True
-                )
+            else "Insufficient records"
+        )
 
-                run["feedback"] = (
+    group = st.radio(
 
-                    run["coordinator"]
-                    .monitor
-                    .verify_repair(
+        "Explore cluster",
 
-                        post,
+        [
 
-                        run["scenario"],
+            "Selected cohort",
 
-                        True
-                    )
-                )
+            "Target failures",
 
-            if run["feedback"] is not None:
+            "Outside cohort"
+        ],
 
-                st.write(
+        horizontal=True
+    )
 
-                    "Post-repair stability "
-                    "verified in simulation:",
+    if group == "Selected cohort":
 
-                    run["feedback"]
-                )
+        st.write(
+
+            f"{n} records selected "
+
+            f"using {p['scope']}."
+        )
+
+    elif group == "Target failures":
+
+        st.write(
+
+            f"{k} of {n} selected records have "
+
+            f"a synthetic {system} failure."
+        )
+
+    else:
+
+        st.write(
+
+            f"{excluded} population records fall "
+
+            "outside the selected cohort."
+        )
+
+    if engineering:
+
+        st.json(p)
+
+    st.caption(
+
+        "Population risk informs the planning agent. "
+        "New population learning from real repairs "
+        "is not implemented."
+    )
 
 
-        # ------------------------------------------
-        # PERSISTENT RESEARCH HISTORY
-        # ------------------------------------------
+# ==================================================
+# PAGE 4 — LONGEVITY
+# ==================================================
+
+elif page == "Longevity":
+
+    if not reports:
+
+        st.info(
+
+            "No deterioration alert triggered "
+            "maintenance optimization."
+        )
+
+        st.stop()
+
+    system = st.radio(
+
+        "Investigated system",
+
+        systems,
+
+        horizontal=True,
+
+        format_func=str.title
+    )
+
+    relevant = [
+
+        r for r in reports
+
+        if r["alert"]["system"] == system
+    ]
+
+    latest = relevant[-1]
+
+    first = relevant[0]
+
+    st.subheader(
+        "Engineering recommendation"
+    )
+
+    st.write(
+
+        latest["investigation"][
+            "recommended_check"
+        ]
+    )
+
+    if latest["alert"]["urgent"]:
+
+        st.error(
+
+            "At the latest simulated safety event, "
+            "immediate inspection overrides "
+            "financial planning."
+        )
+
+    plan = first["plan"]
+
+    if plan["options"]:
+
+        st.subheader(
+
+            f"Initial maintenance plan · "
+
+            f"Day {first['alert']['day']}"
+        )
+
+        st.write(
+
+            plan["action"]
+
+            .replace("_", " ")
+
+            .title()
+        )
+
+        options = pd.DataFrame(
+            plan["options"]
+        )
 
         st.caption(
+            "Modeled residual failure risk (%)"
+        )
 
-            "SQLite history persists in this "
-            "session's temporary file, not across "
-            "cloud restarts."
+        st.bar_chart(
+
+            options.set_index(
+                "action"
+            )["residual_risk"] * 100,
+
+            height=200
         )
 
         with st.expander(
-            "Stored research history"
+
+            "Economic planning (synthetic costs)"
+        ):
+
+            st.write(
+
+                f"Planning budget: "
+
+                f"${run['budget']:,}"
+            )
+
+            st.dataframe(
+
+                options[[
+
+                    "action",
+
+                    "expected_cost",
+
+                    "expected_downtime"
+
+                ]].round(2),
+
+                hide_index=True
+            )
+
+            if engineering:
+
+                st.dataframe(
+
+                    options.round(4),
+
+                    hide_index=True
+                )
+
+
+    # ----------------------------------------------
+    # INTERVENTION COMPARISON
+    # ----------------------------------------------
+
+    if run["scenario"] == system:
+
+        st.subheader(
+            "Intervention comparison"
+        )
+
+        fraction = st.slider(
+
+            "Assumed deterioration removed (%)",
+
+            0,
+
+            100,
+
+            80,
+
+            step=10
+
+        ) / 100
+
+        day = int(
+            first["alert"]["day"]
+        )
+
+        comparison = compare_intervention(
+
+            f,
+
+            system,
+
+            run["seed"],
+
+            day,
+
+            fraction
+        )
+
+        sensor = comparison["sensor"]
+
+        condition = st.radio(
+
+            "Operating condition",
+
+            ["idle", "cruise"],
+
+            horizontal=True
+        )
+
+        untreated = f[
+
+            f.condition == condition
+
+        ].set_index("day")[sensor]
+
+        treated = comparison["treated"]
+
+        treated = treated[
+
+            treated.condition == condition
+
+        ].set_index("day")[sensor]
+
+        chart = pd.DataFrame({
+
+            "No intervention": untreated,
+
+            "Modeled intervention": treated,
+
+            "Simulated limit": SYSTEMS[system]["limit"]
+        })
+
+        st.caption(
+            LABELS[sensor]
+        )
+
+        st.line_chart(
+
+            chart,
+
+            height=260
+        )
+
+        st.caption(
+
+            f"Intervention after day {day}; "
+
+            "identical synthetic noise, assumed "
+
+            "effect only. Limit crossing uses "
+
+            "either operating condition."
+        )
+
+        a, b = st.columns(2)
+
+        def day_text(x):
+
+            return (
+
+                f"Day {x}"
+
+                if x is not None
+
+                else "Not reached"
+            )
+
+        a.metric(
+
+            "Untreated limit crossing",
+
+            day_text(
+                comparison["untreated_day"]
+            )
+        )
+
+        b.metric(
+
+            "Modeled limit crossing",
+
+            day_text(
+                comparison["treated_day"]
+            )
+        )
+
+        st.caption(
+
+            "This is a hypothetical sensor "
+            "trajectory, not evidence that a repair "
+            "prevents real failures or extends "
+            "vehicle lifespan."
+        )
+
+
+# ==================================================
+# PAGE 5 — LEARNING HISTORY
+# ==================================================
+
+elif page == "Learning history":
+
+    st.subheader(
+        "Agent activity"
+    )
+
+    events = memory.read(
+
+        run["vehicle"],
+
+        "activity"
+    )
+
+    for event in events:
+
+        e = event["data"]
+
+        st.write(
+
+            f"Day {e['day']} · "
+
+            f"**{e['agent']}** — "
+
+            f"{e['task']}"
+        )
+
+    if (
+
+        reports
+
+        and run["scenario"] in SYSTEMS
+    ):
+
+        if st.button(
+
+            "Simulate documented repair "
+            "and verify outcome",
+
+            disabled=run["feedback"] is not None
+        ):
+
+            post = vehicle_stream(
+
+                run["scenario"],
+
+                run["seed"],
+
+                run["vehicle"],
+
+                repaired=True
+            )
+
+            run["feedback"] = (
+
+                run["coordinator"]
+
+                .monitor
+
+                .verify_repair(
+
+                    post,
+
+                    run["scenario"],
+
+                    True
+                )
+            )
+
+            memory.add(
+
+                run["vehicle"],
+
+                "activity",
+
+                {
+
+                    "day": int(post.day.max()),
+
+                    "agent": "Monitoring",
+
+                    "task": (
+
+                        "Simulated repair stability: "
+
+                        f"{run['feedback']}"
+                    )
+                }
+            )
+
+            st.rerun()
+
+    if run["feedback"] is True:
+
+        st.success(
+
+            "Simulated post-repair stability "
+            "verified; baseline updated."
+        )
+
+    elif run["feedback"] is False:
+
+        st.warning(
+
+            "Post-repair stability not established."
+        )
+
+    if engineering:
+
+        with st.expander(
+
+            "Stored research records"
         ):
 
             st.json(
@@ -483,12 +1483,23 @@ with monitor_tab:
                 )
             )
 
+    st.caption(
 
-# --------------------------------------------------
-# RESEARCH EVALUATION
-# --------------------------------------------------
+        "SQLite records are temporary to this cloud "
+        "session. Each new simulation is a separate "
+        "vehicle history."
+    )
 
-with experiment_tab:
+
+# ==================================================
+# PAGE 6 — RESEARCH LABORATORY
+# ==================================================
+
+elif page == "Research laboratory":
+
+    st.subheader(
+        "Comparative experiments"
+    )
 
     repeats = st.slider(
 
@@ -502,22 +1513,28 @@ with experiment_tab:
     )
 
     if st.button(
+
         "Run comparative experiments"
     ):
 
-        st.session_state.experiments = (
+        with st.spinner(
 
-            benchmark(repeats),
+            "Executing controlled simulations..."
+        ):
 
-            population_benchmark(),
+            st.session_state.experiments = (
 
-            cost_benchmark()
-        )
+                benchmark(repeats),
 
+                population_benchmark(),
+
+                cost_benchmark()
+            )
 
     if "experiments" in st.session_state:
 
         results, scores, costs = (
+
             st.session_state.experiments
         )
 
@@ -535,110 +1552,117 @@ with experiment_tab:
             ]
         )
 
+        a, b, c = st.columns(3)
 
-        # INDIVIDUAL MONITORING EVALUATION
+        a.metric(
 
-        st.write(
+            "Adaptive detection",
 
-            "Adaptive detection rate:",
+            f"{faults.adaptive_day.notna().mean():.1%}"
+        )
 
-            float(
-                faults.adaptive_day.notna().mean()
-            )
+        b.metric(
+
+            "Fixed detection",
+
+            f"{faults.fixed_day.notna().mean():.1%}"
+        )
+
+        c.metric(
+
+            "Mean matched lead time",
+
+            f"{(matched.fixed_day - matched.adaptive_day).mean():.1f} days"
+
+            if len(matched)
+
+            else "N/A"
         )
 
         st.write(
 
-            "Fixed threshold detection rate:",
+            "False-alert trial rate: "
 
-            float(
-                faults.fixed_day.notna().mean()
+            f"adaptive {results.adaptive_false_alarm.mean():.1%}, "
+
+            f"fixed {results.fixed_false_alarm.mean():.1%}. "
+
+            f"Matched cases: {len(matched)}."
+        )
+
+        with st.expander(
+            "Monitoring trial results"
+        ):
+
+            st.dataframe(
+
+                results,
+
+                hide_index=True
             )
-        )
-
-        st.write(
-
-            "Adaptive false-alert trial rate:",
-
-            float(
-                results.adaptive_false_alarm.mean()
-            )
-        )
-
-        st.write(
-
-            "Fixed false-alert trial rate:",
-
-            float(
-                results.fixed_false_alarm.mean()
-            )
-        )
-
-        st.write(
-
-            "Matched detections:",
-
-            len(matched)
-        )
-
-        if len(matched):
-
-            st.write(
-
-                "Mean adaptive lead time (days):",
-
-                float(
-
-                    (
-                        matched.fixed_day
-
-                        - matched.adaptive_day
-
-                    ).mean()
-                )
-            )
-
-        st.dataframe(
-
-            results,
-
-            hide_index=True
-        )
-
-
-        # COLLECTIVE INTELLIGENCE EVALUATION
 
         st.subheader(
-
-            "Population risk prediction — "
-            "held-out synthetic windows"
+            "Population prediction"
         )
 
         st.write(
 
-            "Mean Brier errors (lower is better):",
+            "Mean Brier errors (lower is better)",
 
             scores
         )
 
+        with st.expander(
 
-        # LIFECYCLE OPTIMIZATION EVALUATION
+            "Modeled maintenance optimization"
+        ):
 
-        st.subheader(
+            st.dataframe(
 
-            "Modeled cost and downtime optimization"
+                costs,
+
+                hide_index=True
+            )
+
+    if run:
+
+        with st.expander(
+
+            "Current run: decision traces "
+            "and raw telemetry"
+        ):
+
+            st.json(reports)
+
+            st.dataframe(
+
+                f,
+
+                hide_index=True
+            )
+
+    with st.expander(
+        "Methods and assumptions"
+    ):
+
+        st.write(
+
+            "24-day calibration; median and median "
+            "absolute deviation; persistent deviation "
+            "alerts; smoothed cohort failure proportions; "
+            "assumed constant hazard and intervention "
+            "effects."
         )
 
-        st.dataframe(
+        st.latex(
 
-            costs,
-
-            hide_index=True
+            r"\min Z=E[C]+w_d E[D]"
         )
 
         st.caption(
 
-            "Expected model costs are not measured "
-            "savings. These scenarios were designed "
-            "for feasibility, not real-world validation."
+            "Comparative results use synthetic data; "
+            "the cost benchmark is unconstrained "
+            "modeled optimization, not verified "
+            "savings or real-world validation."
         )
