@@ -1,166 +1,91 @@
 
-import unittest
+import pytest
 
-from data_loader import load_reference_data
+from agent import MonitoringAgent
+
+from memory import Memory
 
 from simulator import (
-    SCENARIOS,
-    sample
+    vehicle_stream,
+    fleet_data
 )
 
-from agent import VehicleHealthAgent
+from collective_agent import CollectiveAgent
 
-from maintenance import export_work_order
+from diagnostic_knowledge import CALIBRATION_DAYS
 
 
-class AgentTests(unittest.TestCase):
+@pytest.mark.parametrize(
+    "scenario,expected",
+    [
+        ("cooling", "cooling"),
+        ("oil", "oil"),
+        ("stable", None),
+        ("transient", None)
+    ]
+)
+def test_monitor(
+    tmp_path,
+    scenario,
+    expected
+):
 
-    @classmethod
-    def setUpClass(cls):
+    f = vehicle_stream(scenario)
 
-        cls.reference, cls.obd = (
-            load_reference_data()
+    agent = MonitoringAgent(
+
+        "demo",
+
+        Memory(
+            tmp_path / "a.db"
         )
+    )
+
+    agent.calibrate(
+        f[f.day < CALIBRATION_DAYS]
+    )
+
+    alerts = [
+
+        a
+
+        for _, g in f[
+            f.day >= CALIBRATION_DAYS
+        ].groupby("day")
+
+        for a in agent.observe(g)
+    ]
+
+    assert (
+
+        alerts[0]["system"]
+
+        if alerts
+
+        else None
+
+    ) == expected
 
 
-    def simulate(self, key, provide=True):
+def test_cohort_excludes_future_and_target():
 
-        scenario = SCENARIOS[key]
+    f = fleet_data()
 
-        agent = VehicleHealthAgent(
-            self.reference,
-            self.obd
-        )
+    f.loc[0, "end_day"] = 999
 
-        for i in range(
-            len(scenario.temperatures)
-        ):
+    r = CollectiveAgent(f).estimate(
 
-            agent.ingest(
-                sample(scenario, i)
-            )
+        f.iloc[1].vehicle_id,
 
-        for _ in range(40):
+        "A",
 
-            if agent.status == 'investigating':
+        100000,
 
-                agent.step(scenario)
+        0,
 
-            elif agent.status == 'awaiting_evidence':
+        "cooling",
 
-                agent.submit_evidence(
-                    scenario,
-                    provide
-                )
+        pooled=True
+    )
 
-            else:
-
-                break
-
-        return agent
-
-
-    def test_stable(self):
-
-        self.assertEqual(
-            self.simulate('stable').status,
-            'monitoring'
-        )
-
-
-    def test_adaptive_paths(self):
-
-        a = self.simulate('cooling_airflow')
-        b = self.simulate('cooling_leak')
-        c = self.simulate('cooling_circulation')
-
-        self.assertEqual(
-            a.ranked()[0][0],
-            'Cooling fan / airflow fault'
-        )
-
-        self.assertEqual(
-            b.ranked()[0][0],
-            'External coolant leak'
-        )
-
-        self.assertEqual(
-            c.ranked()[0][0],
-            'Coolant circulation restriction'
-        )
-
-        for agent in [a, b, c]:
-
-            self.assertEqual(
-                agent.status,
-                'service_plan_ready'
-            )
-
-            self.assertTrue(
-                agent.sufficiently_supported()
-            )
-
-        self.assertNotEqual(
-
-            [
-                x['action']
-                for x in a.observations
-            ],
-
-            [
-                x['action']
-                for x in b.observations
-            ]
-        )
-
-
-    def test_oil(self):
-
-        agent = self.simulate('oil_warning')
-
-        self.assertEqual(
-            agent.system,
-            'oil'
-        )
-
-        self.assertEqual(
-            agent.status,
-            'service_plan_ready'
-        )
-
-        self.assertIn(
-            'not sent or booked',
-            export_work_order(agent.work_order)
-        )
-
-
-    def test_unavailable(self):
-
-        agent = self.simulate('insufficient')
-
-        self.assertIn(
-            'Evidence insufficient',
-            agent.conclusion
-        )
-
-        self.assertFalse(
-            agent.sufficiently_supported()
-        )
-
-
-    def test_deferred(self):
-
-        agent = self.simulate(
-            'cooling_airflow',
-            False
-        )
-
-        self.assertIn(
-            'Evidence insufficient',
-            agent.conclusion
-        )
-
-
-if __name__ == '__main__':
-
-    unittest.main()
+    assert r["vehicles"] == len(f) - 2
