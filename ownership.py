@@ -1,20 +1,18 @@
 
 from uuid import uuid4
 
+import numpy as np
+import pandas as pd
+
 from agent import MonitoringAgent
 from collective_agent import CollectiveAgent
 from lifespan_agent import LifespanAgent
-
-from diagnostic_knowledge import (
-    CALIBRATION_DAYS,
-    SYSTEMS
-)
-
+from diagnostic_knowledge import CALIBRATION_DAYS, SYSTEMS
 from simulator import vehicle_stream, fleet_data
 
 
 class Ownership:
-    """Incremental synthetic vehicle ownership."""
+    """Sequential simulated vehicle ownership."""
 
     def __init__(
         self,
@@ -26,21 +24,19 @@ class Ownership:
 
         self.memory = memory
         self.id = uuid4().hex
+
         self.scenario = scenario
         self.seed = seed
         self.platform = platform
 
         self.start_mileage = 100000
         self.day = -1
+        self.end = 179
 
-        self.source = vehicle_stream(
+        self.original = vehicle_stream(
             scenario,
             seed,
             self.id
-        )
-
-        self.end = int(
-            self.source.day.max()
         )
 
         self.monitor = MonitoringAgent(
@@ -56,20 +52,24 @@ class Ownership:
 
         self.events = []
         self.reports = []
+        self.samples = []
+
         self.active = {}
         self.population = {}
+
         self.population_day = None
         self.insights = set()
 
-        # Fictional maintenance record.
+        # Fictional routine service milestone.
         self.service_due = 101000
-
         self.service_state = None
+
         self.repair_result = None
-        self.finished = False
+        self.repair = None
+        self.pending = None
+        self.repair_history = []
 
         self.advance(1)
-
 
     @property
     def mileage(self):
@@ -79,10 +79,10 @@ class Ownership:
             + 25 * max(0, self.day)
         )
 
+    @property
+    def finished(self):
 
-    # ----------------------------------------------
-    # VEHICLE MEMORY
-    # ----------------------------------------------
+        return self.day >= self.end
 
     def log(self, kind, message):
 
@@ -100,10 +100,104 @@ class Ownership:
             event
         )
 
+    # ==========================================
+    # CONTINUOUS SIMULATED MEASUREMENTS
+    # ==========================================
 
-    # ----------------------------------------------
-    # PROACTIVE COLLECTIVE INTELLIGENCE
-    # ----------------------------------------------
+    def measurements(self, day):
+
+        # Preserve the original scenario
+        # before any simulated intervention.
+
+        if day < 80 and (
+            self.repair is None
+            or day <= self.repair["day"]
+        ):
+
+            return self.original[
+                self.original.day == day
+            ].copy()
+
+        # Retain the same vehicle-specific offsets.
+        # Generate new reproducible daily noise.
+
+        offsets = np.random.default_rng(
+            self.seed
+        ).normal(size=2)
+
+        rng = np.random.default_rng(
+            self.seed + 2000000 + day
+        )
+
+        age = max(0, day - 32)
+
+        if (
+            self.repair is not None
+            and day > self.repair["day"]
+        ):
+
+            outcome = self.repair["outcome"]
+
+            if outcome == "effective":
+                age = 0
+
+            elif outcome == "recurs":
+
+                age = max(
+                    0,
+                    day - self.repair["day"] - 28
+                )
+
+            # Ineffective repairs leave the
+            # original deterioration active.
+
+        rows = []
+
+        for condition in ("idle", "cruise"):
+
+            idle = condition == "idle"
+
+            temp = (
+                (91 if idle else 87)
+                + 1.4 * offsets[0]
+                + rng.normal(0, .65)
+            )
+
+            oil = (
+                (2.8 if idle else 4.0)
+                + .12 * offsets[1]
+                + rng.normal(0, .08)
+            )
+
+            if self.scenario == "cooling":
+
+                temp += (
+                    min(age, 65)
+                    * (.58 if idle else .12)
+                )
+
+            elif self.scenario == "oil":
+
+                oil = max(
+                    .15,
+                    oil - age * (
+                        .045 if idle else .032
+                    )
+                )
+
+            rows.append({
+                "vehicle_id": self.id,
+                "day": day,
+                "condition": condition,
+                "coolant_temp": round(temp, 3),
+                "oil_pressure": round(oil, 3)
+            })
+
+        return pd.DataFrame(rows)
+
+    # ==========================================
+    # COLLECTIVE INTELLIGENCE
+    # ==========================================
 
     def review_population(self):
 
@@ -117,9 +211,7 @@ class Ownership:
                 system
             )
 
-            p = self.collective.estimate(
-                *args
-            )
+            p = self.collective.estimate(*args)
 
             pooled = self.collective.estimate(
                 *args,
@@ -131,14 +223,11 @@ class Ownership:
             a = p["probability"]
             b = pooled["probability"]
 
-            # Illustrative research rule.
-            # Not a validated risk threshold.
-
             elevated = (
                 a is not None
                 and b is not None
                 and p["scope"] != "all platforms"
-                and a - b >= 0.025
+                and a - b >= .025
                 and a >= 1.25 * b
             )
 
@@ -152,11 +241,10 @@ class Ownership:
                 self.log(
                     "insight",
 
-                    f"Comparable synthetic vehicles "
-                    f"show an elevated {system} "
-                    "failure proportion. This does "
-                    "not establish a fault in "
-                    "this vehicle."
+                    f"Similar vehicles have more frequent "
+                    f"{system} problems in the simulated "
+                    "comparison. No fault confirmed "
+                    "in this vehicle."
                 )
 
         self.population_day = self.day
@@ -167,10 +255,9 @@ class Ownership:
             self.population
         )
 
-
-    # ----------------------------------------------
-    # PROACTIVE MAINTENANCE TRACKING
-    # ----------------------------------------------
+    # ==========================================
+    # ROUTINE MAINTENANCE
+    # ==========================================
 
     def review_maintenance(self):
 
@@ -195,7 +282,7 @@ class Ownership:
             self.log(
                 "maintenance",
 
-                "Illustrative routine service is "
+                "Routine service is "
 
                 + (
                     "due."
@@ -206,32 +293,104 @@ class Ownership:
 
         self.service_state = state
 
+    # ==========================================
+    # MULTI-AGENT INVESTIGATION
+    # ==========================================
 
-    # ----------------------------------------------
-    # INCREMENTAL VEHICLE MONITORING
-    # ----------------------------------------------
+    def investigate(self, alert):
 
-    def advance(
-        self,
-        days=7,
-        stop_on_event=False
-    ):
+        system = alert["system"]
+        previous = self.active.get(system)
 
-        if self.finished:
+        if previous and (
+            previous["alert"]["urgent"]
+            or not alert["urgent"]
+        ):
             return
+
+        p = self.collective.estimate(
+            self.id,
+            self.platform,
+            self.mileage,
+            self.day,
+            system
+        )
+
+        investigation = self.monitor.investigate(
+            alert,
+            p
+        )
+
+        plan = self.lifespan.plan(
+            alert,
+            p,
+            budget=500
+        )
+
+        report = {
+            "alert": alert,
+            "population": p,
+            "investigation": investigation,
+            "plan": plan
+        }
+
+        self.active[system] = report
+        self.reports.append(report)
+
+        self.memory.add(
+            self.id,
+            "investigation",
+            report
+        )
+
+        recurrence = (
+            previous is None
+            and any(
+                r["system"] == system
+                and r["stable"]
+                for r in self.repair_history
+            )
+        )
+
+        if recurrence:
+            self.repair_result = None
+
+        prefix = (
+            "Concern returned: "
+            if recurrence
+            else ""
+        )
+
+        self.log(
+
+            "urgent"
+            if alert["urgent"]
+            else "attention",
+
+            prefix
+            + system.title()
+            + ": "
+            + investigation["recommended_check"]
+        )
+
+    # ==========================================
+    # ADVANCE VEHICLE OWNERSHIP
+    # ==========================================
+
+    def advance(self, days=7, stop_on_event=False):
 
         for _ in range(days):
 
-            if self.day >= self.end:
+            if self.finished:
                 break
 
             before = len(self.events)
 
             self.day += 1
 
-            rows = self.source[
-                self.source.day == self.day
-            ]
+            rows = self.measurements(self.day)
+
+            self.samples.append(rows)
 
             self.memory.add(
                 self.id,
@@ -239,15 +398,13 @@ class Ownership:
                 rows.to_dict("records")
             )
 
-
-            # Establish the individual baseline.
-
             if self.day == CALIBRATION_DAYS - 1:
 
                 self.monitor.calibrate(
-                    self.source[
-                        self.source.day <= self.day
-                    ]
+                    pd.concat(
+                        self.samples,
+                        ignore_index=True
+                    )
                 )
 
                 self.log(
@@ -255,96 +412,24 @@ class Ownership:
                     "Normal operating behavior learned."
                 )
 
-
-            # Review similar vehicles every seven
-            # simulated days, even without a fault.
-
             if self.day % 7 == 0:
 
                 self.review_population()
 
-
-            # Reassess future maintenance needs.
-
             self.review_maintenance()
-
-
-            # Evaluate newly available measurements.
 
             if self.day >= CALIBRATION_DAYS:
 
                 for alert in self.monitor.observe(rows):
 
-                    system = alert["system"]
+                    self.investigate(alert)
 
-                    previous = self.active.get(
-                        system
-                    )
+            if (
+                self.pending
+                and self.day == self.pending["day"] + 12
+            ):
 
-                    # Suppress repeated alerts.
-                    # Permit escalation to urgency.
-
-                    if previous is not None and (
-                        previous["alert"]["urgent"]
-                        or not alert["urgent"]
-                    ):
-
-                        continue
-
-                    p = self.collective.estimate(
-                        self.id,
-                        self.platform,
-                        self.mileage,
-                        self.day,
-                        system
-                    )
-
-                    investigation = (
-                        self.monitor.investigate(
-                            alert,
-                            p
-                        )
-                    )
-
-                    plan = self.lifespan.plan(
-                        alert,
-                        p,
-                        budget=500
-                    )
-
-                    report = dict(
-                        alert=alert,
-                        population=p,
-                        investigation=investigation,
-                        plan=plan
-                    )
-
-                    self.active[system] = report
-
-                    self.reports.append(report)
-
-                    self.memory.add(
-                        self.id,
-                        "investigation",
-                        report
-                    )
-
-                    message = investigation[
-                        "recommended_check"
-                    ]
-
-                    self.log(
-
-                        "urgent"
-                        if alert["urgent"]
-                        else "attention",
-
-                        f"{system.title()}: {message}"
-                    )
-
-
-            # Guided demonstration pauses when
-            # an actual agent event occurs.
+                self.finish_repair()
 
             if (
                 stop_on_event
@@ -353,78 +438,102 @@ class Ownership:
 
                 break
 
+    # ==========================================
+    # SIMULATED REPAIR
+    # ==========================================
 
-    # ----------------------------------------------
-    # SIMULATED REPAIR AND RECOVERY
-    # ----------------------------------------------
+    def simulate_repair(self, outcome="effective"):
 
-    def simulate_repair(self):
-
-        if (
-            self.finished
-            or self.scenario not in self.active
+        if outcome not in (
+            "effective",
+            "ineffective",
+            "recurs"
         ):
 
+            raise ValueError(
+                "Unknown simulated repair scenario."
+            )
+
+        if (
+            self.pending
+            or self.scenario not in self.active
+            or self.end - self.day < 12
+        ):
             return
 
-        # Independent 12-day simulated
-        # post-repair measurement sample.
+        self.repair = {
+            "day": self.day,
+            "system": self.scenario,
+            "outcome": outcome
+        }
 
-        post = vehicle_stream(
-            self.scenario,
-            self.seed,
+        self.pending = self.repair.copy()
+
+        self.repair_result = None
+
+        self.memory.add(
             self.id,
-            repaired=True
-        ).copy()
-
-        post["day"] += (
-            self.day + 1
-            - int(post.day.min())
+            "repair_documented",
+            self.pending
         )
-
-        for _, group in post.groupby("day"):
-
-            self.memory.add(
-                self.id,
-                "telemetry",
-                group.to_dict("records")
-            )
-
-        self.repair_result = (
-            self.monitor.verify_repair(
-                post,
-                self.scenario,
-                True
-            )
-        )
-
-        self.day = int(post.day.max())
-
-        if self.repair_result:
-
-            self.active.pop(
-                self.scenario,
-                None
-            )
-
-        self.review_maintenance()
 
         self.log(
-
             "repair",
-
-            "Simulated recovery verified; "
-            "baseline updated."
-
-            if self.repair_result
-
-            else
-
-            "Simulated recovery could not "
-            "be established."
+            "Fictional repair recorded. "
+            "Monitoring continues for 12 days "
+            "to assess recovery."
         )
 
-        # End this demonstration after verification.
-        # No actual repair or external action occurs.
+    # ==========================================
+    # REPAIR RECOVERY ASSESSMENT
+    # ==========================================
 
-        self.finished = True
+    def finish_repair(self):
+
+        start = self.pending["day"]
+        system = self.pending["system"]
+
+        frame = pd.concat(
+            [
+                f for f in self.samples
+
+                if start < int(f.day.iloc[0]) <= self.day
+            ],
+
+            ignore_index=True
+        )
+
+        stable = self.monitor.verify_observed_repair(
+            frame,
+            system
+        )
+
+        self.repair_result = stable
+
+        record = {
+            "system": system,
+            "day": self.day,
+            "stable": stable
+        }
+
+        self.repair_history.append(record)
+
+        if stable:
+
+            self.active.pop(system, None)
+
+            self.log(
+                "recovery",
+                "Stable readings observed after repair. "
+                "Monitoring continues."
+            )
+
+        else:
+
+            self.log(
+                "attention",
+                "Recovery not established. Keep the concern "
+                "open for professional reassessment."
+            )
+
+        self.pending = None
