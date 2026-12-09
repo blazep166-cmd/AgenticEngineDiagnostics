@@ -1,13 +1,8 @@
 
-
 from agent import MonitoringAgent
-
 from collective_agent import CollectiveAgent
-
 from lifespan_agent import LifespanAgent
-
 from data_loader import validate_telemetry
-
 from diagnostic_knowledge import CALIBRATION_DAYS
 
 
@@ -31,84 +26,117 @@ class Coordinator:
             memory
         )
 
-        self.collective = CollectiveAgent(
-            fleet
-        )
-
+        self.collective = CollectiveAgent(fleet)
         self.lifespan = LifespanAgent()
 
         self.platform = platform
         self.mileage = mileage
         self.budget = budget
 
-    def run(self, frame):
+        self.events = []
+
+    def run(self, frame, on_event=None):
+
+        self.events = []
+
+        def emit(day, agent, task):
+
+            event = {
+                "day": int(day),
+                "agent": agent,
+                "task": task
+            }
+
+            self.events.append(event)
+
+            self.memory.add(
+                self.vehicle,
+                "activity",
+                event
+            )
+
+            if on_event is not None:
+                on_event(event)
 
         f = validate_telemetry(frame)
 
-        days = sorted(
-            f.day.unique()
-        )
-
-        calibration = f[
-            f.day.isin(
-                days[:CALIBRATION_DAYS]
-            )
-        ]
+        days = sorted(f.day.unique())
 
         self.monitor.calibrate(
-            calibration
+            f[f.day.isin(days[:CALIBRATION_DAYS])]
+        )
+
+        emit(
+            days[CALIBRATION_DAYS - 1],
+            "Monitoring",
+            "Vehicle baseline established"
         )
 
         reports = []
         seen = set()
 
         monitoring = f[
-            f.day.isin(
-                days[CALIBRATION_DAYS:]
-            )
+            f.day.isin(days[CALIBRATION_DAYS:])
         ]
 
         for day, group in monitoring.groupby("day"):
 
-            alerts = self.monitor.observe(
-                group
-            )
-
-            for alert in alerts:
+            for alert in self.monitor.observe(group):
 
                 key = (
                     alert["system"],
                     alert["urgent"]
                 )
 
-                # Avoid duplicate reports while
-                # permitting escalation of urgency.
-
                 if key in seen:
                     continue
 
                 if (
                     not alert["urgent"]
-                    and (
-                        alert["system"],
-                        True
-                    ) in seen
+                    and (alert["system"], True) in seen
                 ):
                     continue
 
                 seen.add(key)
+
+                system = alert["system"]
+
+                kind = (
+                    "Safety-limit event"
+                    if alert["urgent"]
+                    else "Persistent deviation"
+                )
+
+                emit(
+                    day,
+                    "Monitoring",
+                    f"{system.title()}: {kind}"
+                )
 
                 population = self.collective.estimate(
                     self.vehicle,
                     self.platform,
                     self.mileage,
                     int(day),
-                    alert["system"]
+                    system
+                )
+
+                emit(
+                    day,
+                    "Collective intelligence",
+                    f"{population['vehicles']} "
+                    "comparison records selected"
                 )
 
                 investigation = self.monitor.investigate(
                     alert,
                     population
+                )
+
+                emit(
+                    day,
+                    "Monitoring",
+                    investigation["recommended_check"]
                 )
 
                 plan = self.lifespan.plan(
@@ -117,18 +145,19 @@ class Coordinator:
                     self.budget
                 )
 
+                emit(
+                    day,
+                    "Longevity",
+                    f"Recommended action: {plan['action']}"
+                )
+
                 report = {
-
                     "alert": alert,
-
                     "population": population,
-
                     "investigation": investigation,
-
                     "plan": plan,
 
                     "trace": [
-
                         "Monitor detected persistent "
                         "deviation or safety limit",
 
@@ -150,5 +179,12 @@ class Coordinator:
                 )
 
                 reports.append(report)
+
+        emit(
+            days[-1],
+            "Coordinator",
+            f"Monitoring complete; "
+            f"{len(reports)} investigation events"
+        )
 
         return reports
