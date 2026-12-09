@@ -1,274 +1,265 @@
 import time
 import pandas as pd
 import streamlit as st
-
 from data_loader import load_reference_data
 from simulator import SCENARIOS, sample
 from agent import VehicleHealthAgent
-from diagnostic_knowledge import TOOLS
-from maintenance import export_work_order
+from owner_agent import OwnerAgent, QUESTIONS, suggest_system
+from service_agent import ServiceAgent
 
-st.set_page_config(page_title="Vehicle Health Monitor", page_icon="🚘", layout="wide")
-
-st.markdown("""
-<style>
-.block-container {max-width: 1100px; padding-top: 2rem;}
-[data-testid="stMetric"] {border: 1px solid #b0b8c466; border-radius: 12px; padding: 16px;}
+st.set_page_config(page_title='My Vehicle Assistant', page_icon='🚘', layout='wide')
+st.markdown('''<style>
+.block-container {max-width: 1000px; padding-top: 2rem;}
+[data-testid="stMetric"] {border: 1px solid #8884; border-radius: 12px; padding: 12px;}
 .stButton button {min-height: 44px; border-radius: 10px;}
-</style>
-""", unsafe_allow_html=True)
+</style>''', unsafe_allow_html=True)
 
 @st.cache_data
 def load_data():
     return load_reference_data()
 
 reference, obd = load_data()
+s = st.session_state
+if 'va_page' not in s:
+    s.va_page = 'home'
+    s.va_case_id = 0
 
-CASES = {
-    "stable": "Routine vehicle operation",
-    "cooling_airflow": "Overheating — Case A",
-    "cooling_leak": "Overheating — Case B",
-    "cooling_circulation": "Overheating — Case C",
-    "oil_warning": "Oil pressure warning",
-    "insufficient": "Limited diagnostic information"
-}
+def go(page):
+    s.va_page = page
+    st.rerun()
 
-ACTIONS = {
-    "reference_comparison": "Sensor readings checked",
-    "coolant_history": "Coolant level history",
-    "oil_history": "Oil level history",
-    "obd_scan": "Diagnostic trouble codes",
-    "driving_pattern": "Driving conditions",
-    "fan_test": "Cooling fan inspection",
-    "leak_test": "External coolant leak inspection",
-    "circulation_test": "Coolant circulation inspection",
-    "combustion_test": "Combustion gas inspection",
-    "oil_level": "Oil level inspection",
-    "oil_gauge": "Mechanical oil pressure measurement",
-    "oil_leak": "Oil leak inspection"
-}
+def start_owner(system, complaint, codes):
+    s.va_case_id += 1
+    s.va_sim = False
+    s.va_diag = OwnerAgent(reference, obd, system, complaint, codes)
+    s.va_service = None
+    go('investigate')
 
-OUTCOMES = {
-    "stable": "Fluid level has remained stable.",
-    "falling": "Fluid level has been decreasing.",
-    "idle_only": "Overheating mainly occurs while idling.",
-    "all_conditions": "Overheating occurs under different driving conditions.",
-    "fan_code": "A cooling fan control circuit fault code was found.",
-    "overtemp_only": "An engine overtemperature code was found.",
-    "low_pressure_code": "A low oil pressure code was found.",
-    "none": "No targeted fault code was found.",
-    "failed": "The simulated inspection indicates a fault.",
-    "normal": "No abnormality was reported by this inspection.",
-    "positive": "The simulated inspection found supporting evidence.",
-    "negative": "The simulated inspection did not find the suspected condition.",
-    "restricted": "Restricted coolant circulation was reported.",
-    "low": "A low measurement was reported.",
-    "unavailable": "The requested information was unavailable."
-}
+def start_service(diag, simulated=False, urgent=False, concern=''):
+    s.va_service = ServiceAgent(diag, simulated, urgent, concern)
+    go('service')
 
-def action_name(key):
-    return ACTIONS.get(key, str(key).replace("_", " ").capitalize())
+st.title('My Vehicle Assistant')
+st.caption('Understand a vehicle problem • Know what to do next • Prepare for service')
+if s.va_page != 'home':
+    if st.sidebar.button('Start a new case', use_container_width=True):
+        go('home')
 
-def finding(obs):
-    if obs["action"] == "reference_comparison":
-        unit = "°C" if obs["sensor"] == "coolant_temperature" else "bar"
-        return f'The incident reading was {obs["value"]:g} {unit} ({obs["status"]}). Dataset reference range: {obs["low"]:.1f}–{obs["high"]:.1f} {unit}.'
-    outcome = obs.get("outcome", "unavailable")
-    return OUTCOMES.get(outcome, str(outcome))
+LABELS = {'cooling':'Engine is getting too hot / temperature warning', 'oil':'Oil-pressure warning / red oil light', 'other':'Another problem / check-engine light / not sure'}
+FRIENDLY = {'coolant_history':'Coolant level', 'driving_pattern':'When overheating occurs', 'oil_history':'Oil level history', 'obd_scan':'Stored diagnostic codes', 'fan_test':'Cooling fan report', 'leak_test':'Coolant leak report', 'circulation_test':'Coolant circulation report', 'combustion_test':'Combustion gas report', 'oil_level':'Oil level report', 'oil_gauge':'Oil pressure report', 'oil_leak':'Oil leak report', 'reference_comparison':'Sensor reading'}
+RESULTS = {'falling':'Level has been dropping', 'stable':'Level has stayed steady', 'idle_only':'Mostly while stopped', 'all_conditions':'Also while driving', 'fan_code':'Cooling fan circuit code found', 'overtemp_only':'Overtemperature code found', 'low_pressure_code':'Low oil-pressure code found', 'none':'No targeted code found', 'codes_only':'Supplied codes looked up', 'failed':'Fault reported', 'normal':'No fault reported by this check', 'positive':'Suspected condition found', 'negative':'Suspected condition not found by this check', 'restricted':'Restriction reported', 'low':'Low reading reported', 'unavailable':'Information not available'}
 
+def safety():
+    st.warning('If the engine is actively overheating or an oil-pressure warning is on, pull over safely, switch off the engine and arrange professional help. Do not restart or open a hot cooling system to collect evidence.')
 
-def show_evidence(agent):
-    for obs in agent.observations:
-        icon = "⚪" if obs.get("outcome") == "unavailable" else "✓"
-        st.markdown(f'{icon} **{action_name(obs["action"])}**')
-        st.write(finding(obs))
-        if obs["action"] == "obd_scan":
-            for code, descriptions in (obs.get("detail") or {}).items():
+def show_findings(diag):
+    for o in diag.observations:
+        a = o['action']
+        if a == 'reference_comparison':
+            st.write(f'• Incident reading: {o["value"]:g} ({o["status"]}; dataset comparison only).')
+        else:
+            st.write(f'• {FRIENDLY.get(a,a)}: {RESULTS.get(o.get("outcome"),o.get("outcome",""))}')
+        if a == 'obd_scan':
+            for code, descriptions in (o.get('detail') or {}).items():
                 st.caption(f'{code}: {"; ".join(descriptions)}')
 
+def tech(diag):
+    with st.expander('How the diagnostic agent made its decisions'):
+        st.write(diag.goal)
+        if diag.scores:
+            st.caption('Heuristic evidence scores, not probabilities.')
+            st.dataframe(pd.DataFrame(diag.ranked(), columns=['Possible cause','Score']), hide_index=True)
+        for line in diag.trace:
+            st.write(line)
+        st.json(diag.observations)
 
-def start_case(key):
-    st.session_state.vh_case = key
-    st.session_state.vh_agent = VehicleHealthAgent(reference, obd)
-    st.session_state.vh_agent.ingest(sample(SCENARIOS[key], 0))
-    st.session_state.vh_stage = "monitor"
-    st.session_state.vh_running = True
+if s.va_page == 'home':
+    st.header('Car trouble? You do not need to be a mechanic.')
+    st.write('Tell us what is happening. The assistant will guide you through useful questions and help prepare a service plan. You can skip anything you do not know.')
+    st.caption('No live vehicle connection. This prototype covers overheating and oil-pressure warnings in detail; other problems receive general service assistance.')
+    a,b = st.columns(2)
+    with a:
+        with st.container(border=True):
+            st.subheader('Something is wrong with my car')
+            st.write('Describe the problem in everyday language.')
+            if st.button('Describe a problem', use_container_width=True):
+                go('complaint')
+        with st.container(border=True):
+            st.subheader('A warning light came on')
+            st.write('Choose the warning you saw. No codes required.')
+            if st.button('Choose a warning light', use_container_width=True):
+                go('warning')
+    with b:
+        with st.container(border=True):
+            st.subheader('Help me arrange maintenance')
+            st.write('Prepare a service request for a repair professional.')
+            if st.button('Prepare a service request', use_container_width=True):
+                s.va_case_id += 1
+                s.va_sim = False
+                s.va_diag = None
+                start_service(None, concern='Vehicle maintenance requested')
+        with st.container(border=True):
+            st.subheader('Try automatic vehicle monitoring')
+            st.write('Watch the agent detect and investigate a simulated engine problem.')
+            if st.button('Open monitoring demo', use_container_width=True):
+                go('demo_setup')
 
-
-if "vh_stage" not in st.session_state:
-    st.session_state.vh_stage = "welcome"
-    st.session_state.vh_running = False
-
-stage = st.session_state.vh_stage
-st.title("Vehicle Health Monitor")
-st.caption("Agentic AI demonstration • Simulated vehicle and inspection records")
-
-stages = ["welcome", "monitor", "investigate", "maintenance"]
-labels = ["1. Introduction", "2. Monitoring", "3. Investigation", "4. Maintenance"]
-for col, key, label in zip(st.columns(4), stages, labels):
-    col.markdown(f"**{label}**" if key == stage else label)
-st.divider()
-
-if stage != "welcome":
-    if st.sidebar.button("Return to welcome", use_container_width=True):
-        st.session_state.vh_running = False
-        st.session_state.vh_stage = "welcome"
-        st.rerun()
-
-# STAGE 1: INTRODUCTION
-if stage == "welcome":
-    st.header("Let the agent look after vehicle health")
-    st.write("This prototype shows how an intelligent agent can monitor an engine, detect developing problems on its own, investigate possible causes, and prepare a maintenance response.")
-    for col, title, text in zip(st.columns(2), ["Monitor and detect", "Investigate and respond"], ["Observe changing engine readings and start an investigation when a problem is detected.", "Collect evidence, choose the next useful check, reconsider possible causes and prepare a service recommendation."]):
-        with col:
-            with st.container(border=True):
-                st.subheader(title)
-                st.write(text)
-    st.subheader("Try it yourself")
-    st.write("Choose a demonstration case and start monitoring. You do not need to diagnose the engine yourself. The agent will decide what to investigate and ask for inspection records when needed.")
-    key = st.selectbox("Choose a vehicle scenario", list(CASES), format_func=lambda k: CASES[k], index=1)
-    if st.button("Start Vehicle Monitoring", type="primary", use_container_width=True):
-        start_case(key)
-        st.rerun()
-    st.info("This is a simulation, not a live connection to a vehicle. No physical tests or real bookings are performed.")
-    st.stop()
-
-agent = st.session_state.vh_agent
-scenario = SCENARIOS[st.session_state.vh_case]
-st.sidebar.write(CASES[st.session_state.vh_case])
-
-# STAGE 2: MONITORING
-if stage == "monitor":
-    st.header("Monitoring your simulated engine")
-    st.write("The agent watches the engine readings and decides whether an investigation is necessary.")
-    complete = len(agent.history) >= len(scenario.temperatures)
-    if agent.system:
-        st.session_state.vh_running = False
-        st.session_state.vh_stage = "investigate"
-        st.rerun()
-    if complete:
-        st.session_state.vh_running = False
-        st.success("Monitoring complete. No configured incident was detected in this scenario.")
+elif s.va_page in ('complaint','warning'):
+    st.header('Tell us what you noticed')
+    safety()
+    if s.va_page == 'complaint':
+        complaint = st.text_area('Describe what is happening', placeholder='My car gets hot when I am sitting in traffic.')
+        guess = suggest_system(complaint)
+        st.caption('A simple keyword matcher suggests the category. Please confirm it; it can misunderstand your description.')
     else:
-        st.info("Monitoring in progress" if st.session_state.vh_running else "Monitoring paused")
-    reading = agent.history[-1]
-    for col, label, key, unit in zip(st.columns(4), ["Engine temperature", "Oil pressure", "Engine speed", "Coolant pressure"], ["coolant_temperature", "oil_pressure", "rpm", "coolant_pressure"], ["°C", "bar", "rpm", "bar"]):
-        col.metric(label, f"{reading[key]} {unit}")
-    st.caption(f'Simulated minute {reading["minute"]} of {len(scenario.temperatures)-1}')
-    frame = pd.DataFrame(agent.history).set_index("minute")
-    left, right = st.columns(2)
-    left.markdown("**Engine temperature (°C)**")
-    left.line_chart(frame["coolant_temperature"], height=230)
-    right.markdown("**Oil pressure (bar)**")
-    right.line_chart(frame["oil_pressure"], height=230)
-    if complete:
-        if st.button("Try Another Scenario", type="primary"):
-            st.session_state.vh_stage = "welcome"
-            st.rerun()
+        complaint = 'Dashboard warning reported'
+        guess = 'other'
+    system = st.radio('Which best describes the problem?', list(LABELS), index=list(LABELS).index(guess), format_func=LABELS.get, key=f'category_{guess}')
+    codes = st.text_input('Diagnostic code, if you already have one (optional)', placeholder='P0480')
+    if st.button('Start investigation', type='primary', use_container_width=True):
+        start_owner(system, complaint if s.va_page == 'complaint' else LABELS[system], codes)
+
+elif s.va_page == 'demo_setup':
+    st.header('Watch the agent monitor a vehicle')
+    st.write('All readings and inspection results in this mode are simulated. You can see how the agent responds to different problems.')
+    case = st.selectbox('Demonstration case', list(SCENARIOS), format_func=lambda k: SCENARIOS[k].title)
+    if st.button('Start monitoring', type='primary'):
+        s.va_case_id += 1
+        s.va_sim = True
+        s.va_scenario = case
+        s.va_diag = VehicleHealthAgent(reference, obd)
+        s.va_diag.ingest(sample(SCENARIOS[case],0))
+        s.va_running = True
+        s.va_service = None
+        go('monitor')
+
+elif s.va_page == 'monitor':
+    d = s.va_diag
+    scenario = SCENARIOS[s.va_scenario]
+    st.header('Monitoring simulated engine readings')
+    r = d.history[-1]
+    a,b,c = st.columns(3)
+    a.metric('Engine temperature', f'{r["coolant_temperature"]} °C')
+    b.metric('Oil pressure', f'{r["oil_pressure"]} bar')
+    c.metric('Simulation time', f'{r["minute"]} min')
+    st.line_chart(pd.DataFrame(d.history).set_index('minute')['coolant_temperature'])
+    if d.system:
+        go('investigate')
+    elif len(d.history) == len(scenario.temperatures):
+        st.success('Monitoring complete. No configured warning was detected.')
     else:
-        if st.button("Pause Monitoring" if st.session_state.vh_running else "Resume Monitoring"):
-            st.session_state.vh_running = not st.session_state.vh_running
+        if st.button('Pause monitoring' if s.va_running else 'Resume monitoring'):
+            s.va_running = not s.va_running
+            st.rerun()
+        if s.va_running:
+            time.sleep(1)
+            d.ingest(sample(scenario,len(d.history)))
             st.rerun()
 
-# STAGE 3: INVESTIGATION
-elif stage == "investigate":
-    st.header("The agent detected a problem")
-    incident = "Engine overheating" if agent.system == "cooling" else "Oil pressure warning"
-    st.error(incident)
-    reading = agent.history[-1]
-    st.caption(f'Incident detected at simulated minute {reading["minute"]}.')
-    a, b = st.columns(2)
-    a.metric("Engine temperature at detection", f'{reading["coolant_temperature"]} °C')
-    b.metric("Oil pressure at detection", f'{reading["oil_pressure"]} bar')
-    st.warning("Safety recommendation: stop operation safely and seek professional assistance. Do not run the engine or open a hot cooling system to collect evidence.")
-    st.write("The agent is now investigating the detected problem rather than continuing vehicle operation.")
-    left, right = st.columns([3, 2])
-    with left:
-        st.subheader("What has been checked?")
-        show_evidence(agent)
-    with right:
-        st.subheader("Current possible cause")
-        ranked = agent.ranked()
-        if agent.work_order and not agent.sufficiently_supported():
-            st.write("Insufficient evidence to identify a supported leading cause.")
-        elif len(ranked) > 1 and ranked[0][1] > max(0, ranked[1][1]):
-            st.markdown(f"**{ranked[0][0]}**")
-            st.caption("A leading hypothesis, not a confirmed fault.")
+elif s.va_page == 'investigate':
+    d = s.va_diag
+    sim = s.va_sim
+    st.header('Let us work out what to do next')
+    st.caption('Simulated case' if sim else 'Your reported information — not verified by a technician')
+    if d.system in ('cooling','oil'):
+        safety()
+    else:
+        st.warning('If a warning is red, the check-engine light is flashing, or the vehicle is unsafe to operate, stop safely and seek professional assistance.')
+    # Process digital actions independently until the agent needs a person.
+    for _ in range(20):
+        if d.status != 'investigating':
+            break
+        if sim:
+            d.step(SCENARIOS[s.va_scenario])
         else:
-            st.write("The agent is still evaluating competing explanations.")
-        if agent.status == "investigating":
-            st.info("Selecting the next useful diagnostic action…")
-        elif agent.status == "awaiting_evidence":
-            st.subheader("Help the agent continue")
-            st.write(f"Requested record: **{action_name(agent.pending)}**")
-            st.caption("The agent selected this record to help distinguish possible causes. Reveal the existing simulated result or mark it unavailable.")
-            if st.button("Reveal Inspection Result", type="primary", use_container_width=True):
-                agent.submit_evidence(scenario, True)
+            d.advance()
+    if d.status == 'awaiting_evidence':
+        st.subheader('One question at a time')
+        question, options = QUESTIONS[d.pending]
+        st.write(question)
+        st.caption('Only use information you already have. Do not perform a test for this app.')
+        if sim:
+            a,b = st.columns(2)
+            if a.button('Reveal simulated result', type='primary'):
+                d.submit_evidence(SCENARIOS[s.va_scenario],True)
                 st.rerun()
-            if st.button("Result Unavailable", use_container_width=True):
-                agent.submit_evidence(scenario, False)
+            if b.button('Result unavailable'):
+                d.submit_evidence(SCENARIOS[s.va_scenario],False)
                 st.rerun()
-        elif agent.work_order:
-            st.success("The investigation has reached a stopping point.")
-            if st.button("View Maintenance Plan", type="primary", use_container_width=True):
-                st.session_state.vh_stage = "maintenance"
+        else:
+            for label, outcome in {**options, 'I don’t know / not checked':'unavailable'}.items():
+                if st.button(label, key=f'answer_{d.pending}_{outcome}', use_container_width=True):
+                    d.answer(outcome)
+                    st.rerun()
+            if st.button('Skip remaining questions and get service help'):
+                d.skip_remaining()
                 st.rerun()
+    elif d.status == 'service_plan_ready':
+        st.subheader('What we know so far')
+        supported = bool(d.scores) and d.sufficiently_supported()
+        if supported:
+            st.info(f'Possible cause: {d.ranked()[0][0]}. A technician still needs to confirm it.')
+        else:
+            st.info('We do not have enough supported evidence to identify a cause. A professional inspection is the next step.')
+        if st.button('Help me arrange service', type='primary', use_container_width=True):
+            start_service(d,sim)
+    if d.observations:
+        with st.expander('Information collected', expanded=False):
+            show_findings(d)
+    tech(d)
 
-# STAGE 4: MAINTENANCE
-elif stage == "maintenance":
-    st.header("Your maintenance plan")
-    supported = agent.sufficiently_supported()
-    st.write("The agent has prepared a service recommendation based on the investigation.")
-    if supported:
-        st.markdown(f"### Suspected issue: {agent.ranked()[0][0]}")
-        st.caption("Supported by simulated evidence; professional confirmation is required.")
+elif s.va_page == 'service':
+    service = s.va_service
+    st.header('Get the right help for your vehicle')
+    st.write('The maintenance agent will use your information to choose an appropriate service request. You decide whether to export it and share it with a repair professional.')
+    if service.urgent:
+        safety()
+    if service.simulated:
+        st.info('Simulation only: do not use these findings for a real vehicle.')
+    if service.status == 'needs_preferences':
+        with st.form('service_preferences'):
+            vehicle = st.text_input('Vehicle year, make and model (optional)', placeholder='2018 Toyota Corolla')
+            concern = st.text_area('What should the repair shop know?', value=service.concern)
+            location = st.text_input('City or ZIP for a repair-service search (optional)')
+            access = st.radio('Is the vehicle currently inoperable?', ['Not sure','Yes','No'], index=0)
+            urgent = st.checkbox('There is an active severe warning or the vehicle is unsafe to drive')
+            when = st.text_input('Preferred service day or time (optional)')
+            if st.form_submit_button('Prepare my service plan'):
+                service.urgent = service.urgent or urgent
+                service.prepare(vehicle, 'not_running' if access == 'Yes' else 'unknown', when, location, concern)
+                st.rerun()
     else:
-        st.warning("The cause could not be narrowed down with sufficient evidence. Professional inspection is needed.")
-    st.subheader("Recommended response")
-    st.write(agent.work_order["urgency"])
-    st.write(agent.work_order["service_request"])
-    with st.expander("Findings to share with a technician", expanded=True):
-        show_evidence(agent)
-    report = "SIMULATED VEHICLE SERVICE REQUEST\n\n" + agent.conclusion + "\n\nRECOMMENDED RESPONSE\n" + agent.work_order["urgency"] + "\n" + agent.work_order["service_request"] + "\n\nFINDINGS\n" + "\n".join(f'- {action_name(o["action"])}: {finding(o)}' for o in agent.observations)
-    codes = [f'{code}: {"; ".join(descriptions)}' for o in agent.observations if o["action"] == "obd_scan" for code, descriptions in (o.get("detail") or {}).items()]
-    if codes:
-        report += "\n\nDIAGNOSTIC CODES\n" + "\n".join(codes)
-    report += "\n\nSynthetic demonstration. No appointment booked or information sent."
-    if st.checkbox("Approve local service report export"):
-        st.download_button("Download Service Report", report, "service_report.txt", mime="text/plain", type="primary")
-        st.download_button("Download Detailed Data (JSON)", export_work_order(agent.work_order), "service_request.json", mime="application/json")
-    st.caption("No repair facility has been contacted. No appointment has been booked.")
-    if st.button("Try Another Scenario"):
-        st.session_state.vh_stage = "welcome"
-        st.rerun()
+        p = service.plan
+        st.subheader(p['service'])
+        st.write(p['response'])
+        st.write(f'**Transport:** {p["transport"]}')
+        st.write(f'**Preferred service time:** {p["preferred_time"]}')
+        st.write(f'**Vehicle:** {p["vehicle"]}')
+        st.write(f'**Concern:** {p["concern"]}')
+        st.write(p['assessment'])
+        if p['search_url']:
+            st.link_button('Find nearby assistance on Google Maps', p['search_url'])
+            st.caption('This opens an external search using the city or ZIP you entered. Providers and availability have not been verified.')
+        if service.diagnostic and service.diagnostic.observations:
+            with st.expander('Information for the technician'):
+                show_findings(service.diagnostic)
+        if service.status == 'awaiting_approval':
+            if st.button('Approve service report for download', type='primary'):
+                s.va_export = service.approve()
+                st.rerun()
+        else:
+            lines = [p['source'], p['vehicle'], p['concern'], p['service'], p['response'], p['transport'], p['preferred_time'], p['assessment'], 'Draft only — not sent or booked.']
+            for obs in p['findings']:
+                lines.append(f'{FRIENDLY.get(obs["action"],obs["action"])}: {RESULTS.get(obs.get("outcome"),str(obs.get("value", "")))}')
+                if obs['action'] == 'obd_scan':
+                    for code, descriptions in (obs.get('detail') or {}).items():
+                        lines.append(f'{code}: {"; ".join(descriptions)}')
+            st.download_button('Download service report', '\n\n'.join(lines), 'vehicle_service_request.txt', mime='text/plain', type='primary')
+            st.download_button('Download detailed evidence', s.va_export, 'vehicle_service_request.json', mime='application/json')
+        st.caption('No shop contacted, no live appointment availability checked, and no appointment booked.')
+        with st.expander('Maintenance agent activity'):
+            for line in service.trace:
+                st.write(line)
 
-# OPTIONAL TECHNICAL DETAILS
-with st.expander("Technical details — agent decisions"):
-    st.write(f"Goal: {agent.goal}")
-    st.write(f"State: {agent.status}")
-    if agent.system:
-        st.caption("Evidence scores are illustrative, not probabilities.")
-        st.dataframe(pd.DataFrame(agent.ranked(), columns=["Hypothesis", "Evidence score"]), hide_index=True, use_container_width=True)
-        if agent.status == "investigating":
-            st.write("Untried actions ranked by priority:")
-            remaining = [(action_name(a), agent.action_priority(a)) for a in TOOLS[agent.system] if a not in agent.used]
-            st.dataframe(pd.DataFrame(sorted(remaining, key=lambda r: -r[1]), columns=["Action", "Priority"]), hide_index=True)
-    for message in agent.trace:
-        st.write(message)
-    if agent.observations:
-        st.json(agent.observations)
-
-with st.expander("About this prototype and its limitations"):
-    st.write("Telemetry and technician records are synthetic. The original reference data is not chronological vehicle history. Thresholds and evidence weights are illustrative, not validated specifications. Sensor units are inferred. The deterministic agent does not use Generative AI, perform physical tests, control a vehicle or book appointments.")
-
-# ADVANCE ONE SIMULATED STEP PER REFRESH
-if stage == "monitor" and st.session_state.vh_running:
-    if agent.status == "monitoring" and len(agent.history) < len(scenario.temperatures):
-        time.sleep(1.0)
-        agent.ingest(sample(scenario, len(agent.history)))
-        st.rerun()
-
-elif stage == "investigate" and agent.status == "investigating":
-    time.sleep(0.8)
-    agent.step(scenario)
-    st.rerun()
+with st.expander('About this prototype'):
+    st.write('No Generative AI is used. The diagnostic agent chooses actions using illustrative evidence weights. The separate service agent selects a service response from the diagnostic outcome and owner preferences. Neither is validated for real-world diagnosis. Reference sensor ranges are not manufacturer specifications, and units are inferred. The monitoring mode uses synthetic data; owner mode uses only information provided by the owner.')
