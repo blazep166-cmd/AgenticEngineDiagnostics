@@ -10,18 +10,16 @@ from ownership import Ownership
 from diagnostic_knowledge import CALIBRATION_DAYS
 
 
-# ==================================================
+# ==========================================
 # APPLICATION SETTINGS
-# ==================================================
+# ==========================================
 
 st.set_page_config(
     page_title="Vehicle Intelligence",
     layout="wide"
 )
 
-st.sidebar.title(
-    "Vehicle Intelligence"
-)
+st.sidebar.title("Vehicle Intelligence")
 
 mode = st.sidebar.radio(
     "Experience",
@@ -31,61 +29,61 @@ mode = st.sidebar.radio(
     ]
 )
 
+research = (
+    Path(__file__).parent
+    / "pages"
+    / "Research_and_testing.py"
+)
+
+if research.is_file():
+
+    st.sidebar.page_link(
+        "pages/Research_and_testing.py",
+        label="Research and testing"
+    )
+
+else:
+
+    st.sidebar.caption(
+        "Research page not found in pages/."
+    )
+
 st.sidebar.caption(
-    "Simulation mode · No live vehicle connected"
+    "Simulation only · No live vehicle connected"
 )
 
 
-# ==================================================
+# ==========================================
 # SESSION STORAGE
-# ==================================================
+# ==========================================
 
-if "owner_memory" not in st.session_state:
+if "owner_v5_memory" not in st.session_state:
 
-    st.session_state.owner_memory = str(
+    st.session_state.owner_v5_memory = str(
 
         Path(tempfile.gettempdir())
 
         / f"ownership-{uuid4().hex}.db"
     )
 
-if st.sidebar.button(
-    "Restart demonstration"
-):
+if st.sidebar.button("Restart demonstration"):
 
-    st.session_state.pop(
-        "ownership",
-        None
-    )
+    st.session_state.pop("owner_v5", None)
 
     st.rerun()
 
-v = st.session_state.get(
-    "ownership"
-)
+v = st.session_state.get("owner_v5")
 
-
-# ==================================================
-# MAIN HEADER
-# ==================================================
-
-st.title(
-
-    "My vehicle"
-
-    if mode == "My vehicle"
-
-    else "Guided demonstration"
-)
+st.title(mode)
 
 st.caption(
-    "Research prototype · Simulated information only"
+    "Research prototype · Simulated vehicle ownership"
 )
 
 
-# ==================================================
+# ==========================================
 # FIRST-TIME EXPERIENCE
-# ==================================================
+# ==========================================
 
 if v is None:
 
@@ -94,17 +92,9 @@ if v is None:
     )
 
     st.write(
-        "An intelligent system designed to learn "
-        "your vehicle's behavior, compare it with "
-        "similar vehicles, and help plan preventive "
-        "care — without asking you to investigate "
-        "problems yourself."
-    )
-
-    st.write(
-        "**Try a simulated vehicle.** "
-        "No hardware, personal information "
-        "or vehicle connection is needed."
+        "Learn how your vehicle behaves, "
+        "discover relevant experiences from similar "
+        "vehicles and plan preventive care."
     )
 
     if st.button(
@@ -112,88 +102,77 @@ if v is None:
         type="primary"
     ):
 
-        st.session_state.ownership = Ownership(
+        st.session_state.owner_v5 = Ownership(
 
             Memory(
-                st.session_state.owner_memory
+                st.session_state.owner_v5_memory
             )
         )
 
         st.rerun()
 
     st.caption(
-        "The demonstration uses fictional "
-        "measurements and maintenance records. "
-        "Real-world effectiveness has not "
-        "been established."
+        "No hardware or personal information required."
     )
 
     st.stop()
 
 
-# ==================================================
+# ==========================================
 # VEHICLE PROFILE
-# ==================================================
+# ==========================================
 
 st.caption(
-    f"Demonstration vehicle {v.platform} · "
+    f"Vehicle {v.platform} · "
     f"{v.mileage:,} simulated miles · "
-    f"Day {v.day}"
+    f"Day {v.day + 1} of {v.end + 1}"
 )
 
 if mode == "Guided demonstration":
 
     st.info(
-        "Follow one vehicle through its history. "
-        "Each step advances the simulation to "
-        "the next actual agent event. You do not "
-        "choose the fault or instruct the agents "
-        "to investigate."
+        "Advance to the next event to see the agents "
+        "act independently. Explore how a repair "
+        "affects the same vehicle over time."
     )
 
 
-# ==================================================
-# VEHICLE HEALTH STATUS
-# ==================================================
+# ==========================================
+# VEHICLE STATUS
+# ==========================================
 
-urgent = [
-
-    r for r in v.active.values()
-
-    if r["alert"]["urgent"]
-]
-
-if urgent:
+if any(
+    r["alert"]["urgent"]
+    for r in v.active.values()
+):
 
     st.error(
-        "Urgent attention required "
-        "in this simulation."
+        "Urgent concern recorded. "
+        "Professional attention remains the priority."
+    )
+
+elif v.pending:
+
+    st.info(
+        "Repair recorded. Checking whether "
+        "the vehicle is recovering."
     )
 
 elif v.active:
 
     st.warning(
-        "A developing vehicle concern "
-        "has been detected."
-    )
-
-elif v.repair_result is True:
-
-    st.success(
-        "Stable readings observed after "
-        "the simulated repair."
+        "Your vehicle has a developing concern."
     )
 
 elif v.day < CALIBRATION_DAYS - 1:
 
     st.info(
-        "Learning how this vehicle "
-        "normally operates."
+        "Getting to know your vehicle's normal behavior."
     )
 
 elif v.day == CALIBRATION_DAYS - 1:
 
-    st.info(
+    st.success(
         "Normal operating behavior learned. "
         "Monitoring begins with the next readings."
     )
@@ -201,23 +180,54 @@ elif v.day == CALIBRATION_DAYS - 1:
 else:
 
     st.success(
-        "No persistent abnormality detected "
+        "No unresolved concerns detected "
         "in the monitored systems."
     )
 
 
-# ==================================================
+# ==========================================
+# POST-REPAIR MONITORING
+# ==========================================
+
+if v.pending:
+
+    progress = v.day - v.pending["day"]
+
+    st.progress(
+        progress / 12,
+
+        text=(
+            f"Recovery assessment: "
+            f"{progress} of 12 days"
+        )
+    )
+
+elif v.repair_result is True:
+
+    st.success(
+        "Stable readings observed after the "
+        "simulated repair. Monitoring continues."
+    )
+
+elif v.repair_result is False:
+
+    st.warning(
+        "Recovery was not established. "
+        "Further professional assessment is needed."
+    )
+
+
+# ==========================================
 # IMPORTANT VEHICLE CONCERNS
-# ==================================================
+# ==========================================
 
 if v.active:
 
-    st.subheader(
-        "What needs your attention"
-    )
+    st.subheader("What needs your attention")
 
     for r in sorted(
         v.active.values(),
+
         key=lambda r: not r["alert"]["urgent"]
     ):
 
@@ -234,15 +244,10 @@ if v.active:
 
         with st.container(border=True):
 
-            st.write(
-                f"**{name}** · "
-                f"Detected on simulated day {a['day']}"
-            )
+            st.write(f"**{name}**")
 
             st.write(
-                r["investigation"][
-                    "recommended_check"
-                ]
+                r["investigation"]["recommended_check"]
             )
 
             with st.expander(
@@ -250,59 +255,47 @@ if v.active:
             ):
 
                 st.write(
-                    "A persistent departure from "
-                    "learned operating behavior "
-                    "or a simulated warning limit "
-                    "triggered an investigation."
+                    "Unusual operating behavior or a "
+                    "simulated warning limit triggered "
+                    "an investigation."
                 )
 
                 p = r["population"]
 
                 st.write(
                     f"{p['failures']} of "
-                    f"{p['vehicles']} comparable "
-                    "synthetic records had this "
-                    "system's failure outcome. "
-                    "This is group context, "
-                    "not proof of a fault."
+                    f"{p['vehicles']} comparable synthetic "
+                    "vehicles had this failure outcome."
                 )
 
                 st.write(
                     "Modeled response:",
 
-                    r["plan"]["action"]
-                    .replace("_", " ")
+                    r["plan"]["action"].replace("_", " ")
                 )
 
                 st.caption(
-                    "Inspection priorities and "
-                    "modeled strategies are not "
-                    "verified repair recommendations."
+                    "Group evidence and modeled priorities "
+                    "do not confirm a mechanical fault."
                 )
 
 
-# ==================================================
-# THREE AGENTS WORKING FOR THE OWNER
-# ==================================================
+# ==========================================
+# THREE AGENTS
+# ==========================================
 
-st.subheader(
-    "Working for you"
-)
+st.subheader("Working for you")
 
 a, b, c = st.columns(3)
 
 
-# --------------------------------------------------
 # AGENT 1 — VEHICLE HEALTH
-# --------------------------------------------------
 
 with a:
 
     with st.container(border=True):
 
-        st.write(
-            "**Vehicle health**"
-        )
+        st.write("**Vehicle health**")
 
         st.write(
 
@@ -310,177 +303,112 @@ with a:
 
             if v.day < CALIBRATION_DAYS - 1
 
-            else "Operating history assessed"
+            else "Checking incoming measurements"
         )
 
         st.caption(
-            "New measurements are checked "
-            "as simulated time advances."
+            f"{len(v.samples)} days "
+            "of operating history"
         )
 
 
-# --------------------------------------------------
-# AGENT 2 — SIMILAR VEHICLES
-# --------------------------------------------------
+# AGENT 2 — COLLECTIVE INTELLIGENCE
 
 with b:
 
     with st.container(border=True):
 
-        st.write(
-            "**Similar vehicles**"
-        )
+        st.write("**Similar vehicles**")
 
-        st.write(
-
-            "Population records reviewed"
-
-            if v.population
-
-            else "Awaiting records"
-        )
+        st.write("Population records reviewed")
 
         st.caption(
-            f"Last simulated review: "
-            f"day {v.population_day}"
+            f"Last review: simulated day "
+            f"{v.population_day + 1}"
         )
 
-        with st.expander(
-            "What was compared?"
-        ):
+        with st.expander("Comparison details"):
 
             for system, p in v.population.items():
 
                 st.write(
                     f"{system.title()}: "
                     f"{p['failures']} of "
-                    f"{p['vehicles']} comparable "
-                    "synthetic records had "
-                    "a target failure."
+                    f"{p['vehicles']} comparable records."
                 )
 
             st.caption(
-                "Comparison uses synthetic "
-                "platform and mileage. "
-                "It does not establish a problem "
-                "with this vehicle."
+                "Fictional fixed comparison database; "
+                "not live vehicle connections."
             )
 
 
-# --------------------------------------------------
-# LONG-TERM VEHICLE CARE
-# --------------------------------------------------
+# AGENT 3 — LONG-TERM VEHICLE CARE
 
 with c:
 
     with st.container(border=True):
 
-        st.write(
-            "**Long-term care**"
-        )
+        st.write("**Long-term care**")
 
-        remaining = (
-            v.service_due - v.mileage
-        )
+        remaining = v.service_due - v.mileage
 
         st.write(
-            "Illustrative routine service "
 
-            + (
+            f"{remaining:,} miles until planned service"
 
-                "due"
+            if remaining > 0
 
-                if remaining <= 0
-
-                else "approaching"
-
-                if remaining <= 250
-
-                else "planned"
-            )
+            else "Routine service due"
         )
 
         st.caption(
-            "Based on a fictional maintenance "
-            "record and mileage, not "
-            "manufacturer intervals."
+            "Fictional maintenance milestone, "
+            "not a manufacturer interval."
         )
 
-        with st.expander(
-            "View plan"
-        ):
 
-            st.write(
-                f"Simulated service milestone: "
-                f"{v.service_due:,} miles"
-            )
-
-            st.write(
-                f"Miles remaining: "
-                f"{max(0, remaining):,}"
-            )
-
-            st.write(
-                "Active mechanical concerns "
-                "take priority over routine care."
-            )
-
-
-# ==================================================
-# PROACTIVE POPULATION INSIGHTS
-# ==================================================
+# ==========================================
+# COLLECTIVE INSIGHTS
+# ==========================================
 
 if v.insights:
 
-    st.subheader(
-        "Worth knowing"
-    )
+    with st.expander(
+        "Worth knowing about similar vehicles"
+    ):
 
-    names = " and ".join(
-        sorted(v.insights)
-    )
+        st.write(
+            "Similar simulated vehicles have experienced "
+            "cooling or lubrication problems more "
+            "frequently than the wider comparison group."
+        )
 
-    st.write(
-        "Comparable synthetic vehicles have "
-        f"shown elevated {names} failure "
-        "proportions relative to the "
-        "pooled population. No individual "
-        "fault or need for repair is "
-        "established by this comparison."
-    )
+        st.caption(
+            "No repair is recommended from "
+            "this finding alone."
+        )
 
 
-# ==================================================
+# ==========================================
 # DEMONSTRATION CONTROLS
-# ==================================================
+# ==========================================
 
 st.divider()
 
-st.subheader(
-    "Demonstration controls"
-)
+st.subheader("Demonstration controls")
 
 st.caption(
-    "These buttons advance simulated time. "
-    "They are not actions a real vehicle "
-    "owner would need to perform."
+    "Advance time for this simulation. "
+    "A real connected system would receive "
+    "measurements automatically."
 )
 
 if not v.finished:
 
-    if v.day >= v.end:
-
-        st.write(
-            "End of available simulated "
-            "operating history."
-        )
-
     left, right = st.columns(2)
 
-    if left.button(
-        "Advance one week",
-        disabled=v.day >= v.end
-    ):
+    if left.button("Advance one week"):
 
         v.advance(7)
 
@@ -488,8 +416,7 @@ if not v.finished:
 
     if right.button(
         "Advance to next event",
-        type="primary",
-        disabled=v.day >= v.end
+        type="primary"
     ):
 
         v.advance(
@@ -499,38 +426,56 @@ if not v.finished:
 
         st.rerun()
 
+    if (
+        v.active
+        and not v.pending
+        and v.end - v.day >= 12
+    ):
 
-    # Optional simulated repair.
+        outcome = "effective"
 
-    if v.scenario in v.active:
+        if mode == "Guided demonstration":
 
-        st.write(
-            "Explore what happens after a "
-            "documented fictional repair. "
-            "This ends the demo with a "
-            "12-day verification sample."
-        )
+            outcome = st.selectbox(
+
+                "Simulated repair outcome",
+
+                [
+                    "effective",
+                    "ineffective",
+                    "recurs"
+                ],
+
+                format_func=lambda x: {
+
+                    "effective": "Successful repair",
+
+                    "ineffective": "Unsuccessful repair",
+
+                    "recurs": "Problem returns later"
+
+                }[x]
+            )
 
         if st.button(
-            "Simulate repair and verify recovery"
+            "Record a simulated repair"
         ):
 
-            v.simulate_repair()
+            v.simulate_repair(outcome)
 
             st.rerun()
 
 else:
 
-    st.write(
-        "Demonstration complete. "
-        "Review the history or restart "
-        "to explore again."
+    st.info(
+        "180-day demonstration complete. "
+        "Your vehicle history is available below."
     )
 
 
-# ==================================================
-# VEHICLE LEARNING HISTORY
-# ==================================================
+# ==========================================
+# VEHICLE HISTORY
+# ==========================================
 
 with st.expander(
     "Vehicle history",
@@ -540,26 +485,17 @@ with st.expander(
     for e in reversed(v.events):
 
         st.write(
-            f"**Day {e['day']}** — "
+            f"**Day {e['day'] + 1}** — "
             f"{e['message']}"
         )
 
-    if not v.events:
 
-        st.caption(
-            "No important events yet."
-        )
-
-
-# ==================================================
+# ==========================================
 # RESEARCH TRANSPARENCY
-# ==================================================
+# ==========================================
 
 st.caption(
-    "Data is synthetic; storage is temporary "
-    "to this Streamlit session. No background "
-    "monitoring, real repairs, bookings or "
-    "external actions occur. Technical "
-    "experiments remain in the "
-    "Research and testing page."
+    "Synthetic data only. Temporary session storage. "
+    "No actual background monitoring, repairs "
+    "or validated lifespan prediction."
 )
