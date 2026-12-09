@@ -1,41 +1,146 @@
 
-# Agentic AI for Accessible Vehicle Diagnostics and Maintenance Assistance — V4
+# Agentic AI for Vehicle Health and Longevity
 
-A personal vehicle assistance prototype for nontechnical owners. No language model or generative AI is used.
+## Research Overview
 
-## Workflow
+This project investigates a cooperative multi-agent
+framework for individualized vehicle health monitoring,
+collective failure intelligence, and vehicle lifecycle
+optimization.
 
-1. Diagnostic agent: reads owner-provided information, selects actions, looks up OBD-II codes, compares supplied sensor readings against the reference dataset, updates competing hypotheses, and escalates unresolved cases. Missing information is skipped, not fabricated. Detailed fault evaluation is limited to cooling and lubrication incidents.
-2. Research agent: after the owner authorizes a search, queries Google Places Text Search (New) for relevant repair providers and, where necessary, towing services; filters operational listings by category; deduplicates and ranks directory results; broadens searches when too few results are returned; replans when a provider is rejected.
-3. Service coordination agent: selects a service category and transport recommendation, carries diagnostic evidence forward, prepares an appointment request using the owner's preferred time, and permits local export after approval. No provider is contacted and no appointment is booked.
+The objective is to explore how autonomous agents can
+identify developing mechanical abnormalities, retrieve
+relevant population-level information, and evaluate
+preventive maintenance strategies.
 
-The separate monitoring demonstration uses synthetic telemetry and technician records. It retrieves simulated evidence without user intervention. Live provider search is disabled for simulation cases.
+The system operates without Generative AI or large
+language models.
 
-## Run locally
+## Research Objectives
 
-```sh
-python -m pip install -r requirements.txt
-python -m streamlit run app.py
-```
+- Develop individualized vehicle operating baselines.
+- Detect persistent mechanical deterioration.
+- Distinguish deterioration from temporary fluctuations.
+- Evaluate failure patterns across comparable vehicles.
+- Investigate preventive maintenance alternatives.
+- Incorporate reliability and cost optimization.
+- Record and evaluate simulated repair outcomes.
+- Compare adaptive methods against conventional baselines.
 
-## Configure live provider search (optional)
+## Agent Architecture
 
-In a Google Cloud project, enable Places API (New), configure billing and create an appropriately restricted API key. Use a server-side environment variable `GOOGLE_MAPS_API_KEY` or enter the following in Streamlit Community Cloud's app secrets:
+### Agent 1: Individualized Vehicle Intelligence
 
-```toml
-GOOGLE_MAPS_API_KEY = "your_key_here"
-```
+Learns vehicle-specific operating conditions using
+robust statistical methods.
 
-Never put the real key in GitHub, client-side code, or a committed secrets file. The directory requests may incur charges. Review Google's current API documentation, pricing, display, attribution and data-use requirements before production use. The app sends only the entered city/state or ZIP and service category to the directory. It does not transmit the complaint, contact details or diagnostic evidence. Without a key or when the directory fails, the owner can use the manual search link and prepare a local request.
+The agent monitors incoming observations, identifies
+persistent deviations, escalates synthetic safety-limit
+events, and selects appropriate investigation priorities.
 
-## Verification
+### Agent 2: Collective Failure Intelligence
 
-```sh
-python -m unittest -v test_agent test_owner test_research
-```
+Analyzes complete observation windows from synthetic
+vehicle populations.
 
-The 20 backend tests cover monitoring, owner evidence, escalation, directory filtering/ranking, fallback queries, rejection/replanning, API failure and request approval. Directory tests use mock responses, not live businesses. Live API and full Streamlit UI have not been verified in the build environment.
+The agent selects comparable vehicle cohorts based on
+platform and mileage while excluding future observations
+and the vehicle currently under investigation.
+
+### Agent 3: Vehicle Lifespan Optimization
+
+Evaluates alternative maintenance strategies using
+reliability models, expected costs, downtime, and budget
+constraints.
+
+Safety-related investigation requirements override
+financial optimization.
+
+## Agent Cooperation
+
+The monitoring agent initiates an investigation when
+persistent deterioration or a synthetic safety-limit
+event is detected.
+
+The collective intelligence agent estimates population
+failure risk for the applicable system.
+
+The lifespan optimization agent evaluates appropriate
+maintenance strategies.
+
+Investigation results and simulated repair feedback
+are recorded using SQLite.
+
+## Research Evaluation
+
+The framework includes comparative experiments for:
+
+1. Individualized versus fixed-threshold monitoring.
+2. Cohort-specific versus pooled failure estimation.
+3. Maintenance strategy optimization versus reactive
+   maintenance under assumed cost and reliability models.
+
+Automated tests evaluate monitoring behavior, agent
+communication, cohort selection, repair feedback,
+and safety-related constraints.
+
+## Data
+
+The current research prototype uses reproducible
+synthetic longitudinal vehicle measurements and
+synthetic population failure records.
+
+The existing engine sensor and OBD-II datasets are
+retained for potential future integration.
+
+The existing datasets are not used as verified
+longitudinal failure histories.
 
 ## Limitations
 
-Diagnostic thresholds and evidence weights are illustrative, not calibrated or manufacturer-validated. Reference data is not chronological vehicle telemetry; units are inferred. Real service capability, location distance, hours, costs and appointment availability are not verified by directory listings. Rankings are heuristic, not a guarantee of repair quality. No real vehicle control, physical inspection, booking or message sending is performed. The owner must confirm arrangements with a professional.
+This is an experimental research prototype.
+
+The simulated measurements, component failure
+probabilities, operating thresholds, maintenance
+prices, and intervention effectiveness assumptions
+are not validated for real vehicles.
+
+The current optimization horizon is 90 days.
+It does not establish the remaining useful life of
+an actual vehicle.
+
+SQLite storage in the Streamlit deployment is
+temporary and is not a permanent vehicle database.
+
+Individual baseline updates are demonstrated using
+simulated post-repair measurements. Population-level
+learning from real repair outcomes is future work.
+
+No actual repair appointments are created.
+No external services are contacted.
+
+The application must not be used to determine whether
+a real vehicle is safe to operate.
+
+## Running the Application
+
+Install the dependencies:
+
+    pip install -r requirements.txt
+
+Run the Streamlit application:
+
+    streamlit run app.py
+
+Run the automated tests:
+
+    python -m pytest -q
+
+## Research Status
+
+Initial proof of concept.
+
+Future work will investigate real-world longitudinal
+vehicle data, verified component failure histories,
+calibrated reliability models, persistent vehicle
+profiles, and larger comparative experiments.
