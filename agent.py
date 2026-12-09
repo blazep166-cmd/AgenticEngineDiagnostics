@@ -1,453 +1,264 @@
 
-from diagnostics import (
-    detect_event,
-    compare_sensor,
-    lookup_codes
-)
+from data_loader import validate_telemetry
 
 from diagnostic_knowledge import (
-    HYPOTHESES,
-    TOOLS
+    CALIBRATION_DAYS,
+    SYSTEMS,
+    Z_LIMIT,
+    PERSISTENCE
 )
 
-from maintenance import draft_work_order
+from diagnostics import fit_baseline, assess_day
 
 
-class VehicleHealthAgent:
+class MonitoringAgent:
 
-    def __init__(self, reference, obd):
+    def __init__(self, vehicle, memory):
+        self.vehicle = vehicle
+        self.memory = memory
 
-        self.reference = reference
-        self.obd = obd
+        self.baseline = None
 
+        self.streak = dict.fromkeys(SYSTEMS, 0)
+
+        self.last_day = None
         self.history = []
-        self.system = None
-        self.status = 'monitoring'
 
-        self.scores = {}
-        self.observations = []
-        self.trace = []
-        self.used = set()
-        self.missing = []
+    def calibrate(self, frame):
+        f = validate_telemetry(frame)
 
-        self.pending = None
-        self.conclusion = ''
-        self.work_order = None
-
-        self.goal = (
-            'Monitor vehicle and detect developing incidents'
-        )
-
-
-    # ======================================================
-    # AGENT ACTIVITY LOG
-    # ======================================================
-
-    def log(self, message):
-
-        self.trace.append(message)
-
-
-    # ======================================================
-    # MONITORING AND INCIDENT DETECTION
-    # ======================================================
-
-    def ingest(self, reading):
-
-        if self.status != 'monitoring':
-            return
-
-        self.history.append(reading)
-
-        event = detect_event(self.history)
-
-        if not event:
-            return
-
-        self.system = event
-        self.status = 'investigating'
-
-        self.goal = (
-            f'Investigate {event} incident '
-            'and coordinate a safe response'
-        )
-
-        self.scores = dict.fromkeys(
-            HYPOTHESES[event],
-            0
-        )
-
-        self.log(
-            f'Incident triggered independently at '
-            f'simulated minute {reading["minute"]}: {event}.'
-        )
-
-        self.log(
-            'Safety response: stop operation safely; '
-            'do not run physical tests or open a hot '
-            'cooling system. Use professional assistance.'
-        )
-
-        key = (
-            'oil_pressure'
-            if event == 'oil'
-            else 'coolant_temperature'
-        )
-
-        comparison = compare_sensor(
-            self.reference,
-            key,
-            reading[key]
-        )
-
-        self.observations.append({
-            'action': 'reference_comparison',
-            'sensor': key,
-            **comparison
-        })
-
-        self.log(
-            f'{key}: {comparison["value"]} '
-            f'({comparison["status"]}); '
-            'empirical comparison only.'
-        )
-
-
-    # ======================================================
-    # HYPOTHESIS RANKING
-    # ======================================================
-
-    def ranked(self):
-
-        return sorted(
-            self.scores.items(),
-            key=lambda item: -item[1]
-        )
-
-
-    # ======================================================
-    # ACTION PRIORITIZATION
-    # ======================================================
-
-    def action_priority(self, action):
-
-        _, kind, cost, outcomes = TOOLS[
-            self.system
-        ][action]
-
-        ranked = self.ranked()
-
-        peak = ranked[0][1]
-
-        active = {
-            name
-            for name, score in ranked
-            if score >= peak - 5
-        } | {
-            name
-            for name, _ in ranked[:2]
-        }
-
-        indexes = [
-            i
-            for i, name in enumerate(
-                HYPOTHESES[self.system]
-            )
-            if name in active
-        ]
-
-        spreads = [
-
-            max(weights[i] for i in indexes)
-            - min(weights[i] for i in indexes)
-
-            for weights in outcomes.values()
-        ]
-
-        return (
-            (max(spreads) / cost if spreads else 0)
-            + (2 if kind == 'digital' else 0)
-        )
-
-
-    def select_action(self):
-
-        candidates = [
-            action
-            for action in TOOLS[self.system]
-            if action not in self.used
-        ]
-
-        if not candidates:
-            return None
-
-        return max(
-            candidates,
-            key=self.action_priority
-        )
-
-
-    # ======================================================
-    # EVIDENCE EVALUATION
-    # ======================================================
-
-    def record(self, action, outcome, detail=None):
-
-        _, kind, _, outcomes = TOOLS[
-            self.system
-        ][action]
-
-        self.used.add(action)
-
-        self.observations.append({
-            'action': action,
-            'outcome': outcome,
-            'detail': detail
-        })
-
-        if outcome not in outcomes:
-
-            self.missing.append(action)
-
-            self.log(
-                f'{action}: unavailable; '
-                'no score change. Replanning.'
-            )
-
-            return
-
-        for name, weight in zip(
-            HYPOTHESES[self.system],
-            outcomes[outcome]
+        if (
+            not f.vehicle_id.eq(self.vehicle).all()
+            or f.day.nunique() < CALIBRATION_DAYS
         ):
+            raise ValueError(
+                "Insufficient vehicle-specific "
+                "calibration data."
+            )
 
-            self.scores[name] += weight
+        self.baseline = fit_baseline(f)
 
-        top = self.ranked()[0]
+        self.last_day = int(f.day.max())
 
-        self.log(
-            f'{action}: {outcome}. '
-            f'Updated leading hypothesis: '
-            f'{top[0]} (score {top[1]}).'
+        self.streak = dict.fromkeys(SYSTEMS, 0)
+
+        self.memory.add(
+            self.vehicle,
+            "baseline",
+            self.baseline
         )
 
+    def observe(self, frame):
+        f = validate_telemetry(frame)
 
-    # ======================================================
-    # STOPPING CRITERIA
-    # ======================================================
+        if (
+            not f.vehicle_id.eq(self.vehicle).all()
+            or f.day.nunique() != 1
+        ):
+            raise ValueError(
+                "Expected one vehicle and one day."
+            )
 
-    def sufficiently_supported(self):
+        day = int(f.day.iloc[0])
 
-        ranked = self.ranked()
+        if (
+            self.baseline is None
+            or day <= self.last_day
+        ):
+            raise ValueError(
+                "Calibrate first; observations "
+                "must arrive in order."
+            )
 
-        leader = ranked[0][0]
+        if day != self.last_day + 1:
+            self.streak = dict.fromkeys(SYSTEMS, 0)
 
-        i = HYPOTHESES[
-            self.system
-        ].index(leader)
+        self.last_day = day
 
-        support = []
+        results = assess_day(
+            f,
+            self.baseline
+        )
 
-        for obs in self.observations:
+        alerts = []
 
-            action = obs.get('action')
-            outcome = obs.get('outcome')
+        for system, r in results.items():
 
-            if action not in TOOLS[self.system]:
-                continue
-
-            _, kind, _, outcomes = TOOLS[
-                self.system
-            ][action]
+            if r["z"] >= Z_LIMIT:
+                self.streak[system] += 1
+            else:
+                self.streak[system] = 0
 
             if (
-                outcome in outcomes
-                and outcomes[outcome][i] > 0
+                r["urgent"]
+                or self.streak[system] >= PERSISTENCE
             ):
 
-                support.append((
-                    kind,
-                    outcomes[outcome][i]
-                ))
+                recent = [
+                    h["results"][system]["z"]
+                    for h in self.history[-4:]
+                ] + [r["z"]]
 
-        return (
-            len(support) >= 2
+                alerts.append({
+                    "day": day,
+                    "system": system,
+                    "urgent": r["urgent"],
+                    "streak": self.streak[system],
+                    "recent_z": recent,
+                    "conditions": r["abnormal_conditions"],
+                    "readings": r["readings"],
+                    "next_check": SYSTEMS[system]["check"]
+                })
 
-            and any(
-                kind == 'physical' and weight >= 2
-                for kind, weight in support
+        self.history.append({
+            "day": day,
+            "results": results
+        })
+
+        return alerts
+
+    def investigate(self, alert, population):
+        system = alert["system"]
+
+        conditions = set(alert["conditions"])
+
+        if alert["urgent"]:
+
+            check = (
+                "Urgent professional inspection; "
+                "do not wait for more data."
             )
 
-            and ranked[0][1] - ranked[1][1] >= 5
-        )
+        elif (
+            system == "cooling"
+            and conditions == {"idle"}
+        ):
 
-
-    # ======================================================
-    # FINAL ASSESSMENT AND MAINTENANCE
-    # ======================================================
-
-    def finish(self, supported):
-
-        self.status = 'service_plan_ready'
-        self.pending = None
-
-        self.conclusion = (
-
-            f'Leading hypothesis: {self.ranked()[0][0]}. '
-            'Requires professional confirmation.'
-
-            if supported
-
-            else
-
-            'Evidence insufficient for a supported leading '
-            'diagnosis. Escalate for professional inspection.'
-        )
-
-        self.log(
-            'Stopping criterion: ' + (
-
-                'corroborated leading hypothesis; '
-                'further tests deferred.'
-
-                if supported
-
-                else
-
-                'available investigative actions exhausted '
-                'or deferred; unresolved escalation.'
+            check = (
+                "Prioritize cooling fan operation "
+                "and airflow inspection."
             )
-        )
 
-        self.work_order = draft_work_order(self)
+        elif system == "cooling":
 
-        self.log(
-            'Prepared a local maintenance work order. '
-            'No appointment booked or information sent.'
-        )
+            check = (
+                "Inspect coolant level, circulation "
+                "and cooling performance."
+            )
 
+        elif conditions == {"idle"}:
 
-    # ======================================================
-    # AUTONOMOUS INVESTIGATION STEP
-    # ======================================================
-
-    def step(self, scenario):
-
-        if self.status != 'investigating':
-            return
-
-        if self.sufficiently_supported():
-
-            self.finish(True)
-            return
-
-        action = self.select_action()
-
-        if action is None:
-
-            self.finish(False)
-            return
-
-        label, kind, _, _ = TOOLS[
-            self.system
-        ][action]
-
-        self.log(
-            f'Selected {label} '
-            f'(priority {self.action_priority(action):.2f}); '
-            'prioritizing evidence that distinguishes '
-            'competing hypotheses.'
-        )
-
-        if kind == 'physical':
-
-            self.pending = action
-            self.status = 'awaiting_evidence'
-
-            return
-
-        if action == 'obd_scan':
-
-            codes = scenario.codes
-
-            if self.system == 'cooling':
-
-                outcome = (
-
-                    'fan_code'
-
-                    if 'P0480' in codes
-
-                    else 'overtemp_only'
-
-                    if 'P0217' in codes
-
-                    else 'none'
-                )
-
-            else:
-
-                outcome = (
-
-                    'low_pressure_code'
-
-                    if 'P0524' in codes
-
-                    else 'none'
-                )
-
-            self.record(
-                action,
-                outcome,
-                lookup_codes(self.obd, codes)
+            check = (
+                "Prioritize professional "
+                "oil-pressure testing at idle."
             )
 
         else:
 
-            self.record(
-                action,
-                scenario.available_records.get(
-                    action,
-                    'unavailable'
+            check = (
+                "Inspect lubrication and measure oil "
+                "pressure under comparable conditions."
+            )
+
+        prior = self.memory.read(
+            self.vehicle,
+            "repair_feedback"
+        )
+
+        return {
+            "recommended_check": check,
+
+            "cohort_context": (
+                population["scope"]
+                if population["probability"] is not None
+                else "insufficient data"
+            ),
+
+            "previous_verified_repair": any(
+                e["data"]["system"] == system
+                and e["data"]["stable"]
+                for e in prior
+            ),
+
+            "limitation": (
+                "Prioritization only; no component "
+                "fault has been verified."
+            )
+        }
+
+    def verify_repair(
+        self,
+        frame,
+        system,
+        verified
+    ):
+
+        if not verified or system not in SYSTEMS:
+            raise ValueError(
+                "A documented simulated "
+                "outcome is required."
+            )
+
+        f = validate_telemetry(frame)
+
+        if (
+            not f.vehicle_id.eq(self.vehicle).all()
+            or f.day.min() <= self.last_day
+        ):
+            raise ValueError(
+                "Post-repair data must "
+                "follow the investigation."
+            )
+
+        checks = [
+            assess_day(g, self.baseline)
+            for _, g in f.groupby("day")
+        ]
+
+        stable = (
+            f.day.nunique() >= 12
+            and all(
+                all(
+                    not r["urgent"]
+                    and r["z"] < Z_LIMIT
+                    for r in day.values()
                 )
+                for day in checks
             )
-
-
-    # ======================================================
-    # HUMAN-DEPENDENT EVIDENCE
-    # ======================================================
-
-    def submit_evidence(self, scenario, provide=True):
-
-        if self.status != 'awaiting_evidence':
-            return
-
-        action = self.pending
-        self.pending = None
-
-        outcome = (
-
-            scenario.physical_results.get(
-                action,
-                'unavailable'
-            )
-
-            if provide
-
-            else 'unavailable'
         )
 
-        self.record(
-
-            action,
-
-            outcome,
-
-            'Simulated technician record'
-
-            if provide
-
-            else 'User deferred request'
+        self.memory.add(
+            self.vehicle,
+            "repair_feedback",
+            {
+                "system": system,
+                "stable": bool(stable),
+                "source": "synthetic_verified_outcome"
+            }
         )
 
-        self.status = 'investigating'
+        if stable:
+
+            fresh = fit_baseline(f)
+
+            for condition, sensors in self.baseline.items():
+
+                for sensor, b in sensors.items():
+
+                    b["center"] = (
+                        0.75 * b["center"]
+                        + 0.25
+                        * fresh[condition][sensor]["center"]
+                    )
+
+            self.memory.add(
+                self.vehicle,
+                "baseline",
+                self.baseline
+            )
+
+            self.streak = dict.fromkeys(SYSTEMS, 0)
+
+            self.last_day = int(f.day.max())
+
+        return bool(stable)
