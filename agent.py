@@ -1,13 +1,11 @@
 
 from data_loader import validate_telemetry
-
 from diagnostic_knowledge import (
     CALIBRATION_DAYS,
     SYSTEMS,
     Z_LIMIT,
     PERSISTENCE
 )
-
 from diagnostics import fit_baseline, assess_day
 
 
@@ -16,15 +14,13 @@ class MonitoringAgent:
     def __init__(self, vehicle, memory):
         self.vehicle = vehicle
         self.memory = memory
-
         self.baseline = None
-
         self.streak = dict.fromkeys(SYSTEMS, 0)
-
         self.last_day = None
         self.history = []
 
     def calibrate(self, frame):
+
         f = validate_telemetry(frame)
 
         if (
@@ -32,14 +28,11 @@ class MonitoringAgent:
             or f.day.nunique() < CALIBRATION_DAYS
         ):
             raise ValueError(
-                "Insufficient vehicle-specific "
-                "calibration data."
+                "Insufficient vehicle-specific calibration data."
             )
 
         self.baseline = fit_baseline(f)
-
         self.last_day = int(f.day.max())
-
         self.streak = dict.fromkeys(SYSTEMS, 0)
 
         self.memory.add(
@@ -49,6 +42,7 @@ class MonitoringAgent:
         )
 
     def observe(self, frame):
+
         f = validate_telemetry(frame)
 
         if (
@@ -61,33 +55,25 @@ class MonitoringAgent:
 
         day = int(f.day.iloc[0])
 
-        if (
-            self.baseline is None
-            or day <= self.last_day
-        ):
+        if self.baseline is None or day <= self.last_day:
             raise ValueError(
-                "Calibrate first; observations "
-                "must arrive in order."
+                "Calibrate first; observations must arrive in order."
             )
 
         if day != self.last_day + 1:
             self.streak = dict.fromkeys(SYSTEMS, 0)
 
         self.last_day = day
-
-        results = assess_day(
-            f,
-            self.baseline
-        )
-
+        results = assess_day(f, self.baseline)
         alerts = []
 
         for system, r in results.items():
 
-            if r["z"] >= Z_LIMIT:
-                self.streak[system] += 1
-            else:
-                self.streak[system] = 0
+            self.streak[system] = (
+                self.streak[system] + 1
+                if r["z"] >= Z_LIMIT
+                else 0
+            )
 
             if (
                 r["urgent"]
@@ -118,43 +104,35 @@ class MonitoringAgent:
         return alerts
 
     def investigate(self, alert, population):
-        system = alert["system"]
 
+        system = alert["system"]
         conditions = set(alert["conditions"])
 
         if alert["urgent"]:
-
             check = (
                 "Urgent professional inspection; "
                 "do not wait for more data."
             )
 
-        elif (
-            system == "cooling"
-            and conditions == {"idle"}
-        ):
-
+        elif system == "cooling" and conditions == {"idle"}:
             check = (
                 "Prioritize cooling fan operation "
                 "and airflow inspection."
             )
 
         elif system == "cooling":
-
             check = (
                 "Inspect coolant level, circulation "
                 "and cooling performance."
             )
 
         elif conditions == {"idle"}:
-
             check = (
-                "Prioritize professional "
-                "oil-pressure testing at idle."
+                "Prioritize professional oil-pressure "
+                "testing at idle."
             )
 
         else:
-
             check = (
                 "Inspect lubrication and measure oil "
                 "pressure under comparable conditions."
@@ -186,17 +164,11 @@ class MonitoringAgent:
             )
         }
 
-    def verify_repair(
-        self,
-        frame,
-        system,
-        verified
-    ):
+    def verify_repair(self, frame, system, verified):
 
         if not verified or system not in SYSTEMS:
             raise ValueError(
-                "A documented simulated "
-                "outcome is required."
+                "A documented simulated outcome is required."
             )
 
         f = validate_telemetry(frame)
@@ -206,9 +178,43 @@ class MonitoringAgent:
             or f.day.min() <= self.last_day
         ):
             raise ValueError(
-                "Post-repair data must "
-                "follow the investigation."
+                "Post-repair data must follow the investigation."
             )
+
+        stable = self._evaluate_recovery(f, system)
+
+        if stable:
+            self.last_day = int(f.day.max())
+
+        return stable
+
+    def verify_observed_repair(self, frame, system):
+        """Evaluate measurements already received by observe()."""
+
+        f = validate_telemetry(frame)
+        days = sorted(f.day.unique())
+
+        if (
+            system not in SYSTEMS
+            or not f.vehicle_id.eq(self.vehicle).all()
+            or len(days) != 12
+            or days != list(
+                range(int(days[0]), int(days[0]) + 12)
+            )
+            or days[-1] != self.last_day
+            or set(days) - {
+                h["day"] for h in self.history
+            }
+            or not f.groupby("day").condition.nunique().eq(2).all()
+        ):
+            raise ValueError(
+                "Expected 12 consecutive observed days "
+                "with both conditions."
+            )
+
+        return self._evaluate_recovery(f, system)
+
+    def _evaluate_recovery(self, f, system):
 
         checks = [
             assess_day(g, self.baseline)
@@ -246,9 +252,8 @@ class MonitoringAgent:
                 for sensor, b in sensors.items():
 
                     b["center"] = (
-                        0.75 * b["center"]
-                        + 0.25
-                        * fresh[condition][sensor]["center"]
+                        .75 * b["center"]
+                        + .25 * fresh[condition][sensor]["center"]
                     )
 
             self.memory.add(
@@ -258,7 +263,5 @@ class MonitoringAgent:
             )
 
             self.streak = dict.fromkeys(SYSTEMS, 0)
-
-            self.last_day = int(f.day.max())
 
         return bool(stable)
