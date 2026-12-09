@@ -1,99 +1,46 @@
+
+from pathlib import Path
 import pandas as pd
 
+ROOT = Path(__file__).resolve().parent
 
-# ==========================================================
-# ENGINE DATA
-# ==========================================================
+SENSORS = {
+    'rpm': 'Engine rpm',
+    'oil_pressure': 'Lub oil pressure',
+    'fuel_pressure': 'Fuel pressure',
+    'coolant_pressure': 'Coolant pressure',
+    'oil_temperature': 'lub oil temp',
+    'coolant_temperature': 'Coolant temp'
+}
 
-ENGINE_COLUMNS = [
-    "Engine rpm",
-    "Lub oil pressure",
-    "Fuel pressure",
-    "Coolant pressure",
-    "lub oil temp",
-    "Coolant temp",
-    "Engine Condition"
-]
+UNITS = {
+    'rpm': 'rpm',
+    'oil_pressure': 'bar',
+    'fuel_pressure': 'bar',
+    'coolant_pressure': 'bar',
+    'oil_temperature': '°C',
+    'coolant_temperature': '°C'
+}
 
 
-def load_engine_data(file_path):
+def load_reference_data():
 
-    data = pd.read_csv(
-        file_path,
-        sep=r"\s+",
-        skiprows=1,
-        names=ENGINE_COLUMNS
+    engine = pd.read_csv(
+        ROOT / 'engine_data.csv',
+        sep='\t'
     )
 
-    if data.empty:
-        raise ValueError("Engine dataset is empty.")
+    engine = engine[
+        list(SENSORS.values())
+    ].apply(pd.to_numeric, errors='raise')
 
-    return data
+    obd = pd.read_csv(
+        ROOT / 'Powertrain Codes.csv',
+        sep='\t',
+        dtype=str
+    ).fillna('')
 
+    if engine.empty or obd.empty:
+        raise ValueError('Reference data is empty')
 
-def get_sensor_data(engine_data):
-
-    sensor_columns = [
-        "Engine rpm",
-        "Lub oil pressure",
-        "Fuel pressure",
-        "Coolant pressure",
-        "lub oil temp",
-        "Coolant temp"
-    ]
-
-    return engine_data[sensor_columns].copy()
-
-
-# ==========================================================
-# OBD-II DATA
-# ==========================================================
-
-def load_obd_data(file_path):
-
-    records = []
-
-    with open(
-        file_path,
-        "r",
-        encoding="utf-8",
-        errors="replace"
-    ) as file:
-
-        # Skip header
-        next(file, None)
-
-        for line in file:
-
-            line = line.strip()
-
-            if not line:
-                continue
-
-            # Split into only three pieces:
-            # code, system, and full description
-            parts = line.split(maxsplit=2)
-
-            if len(parts) < 3:
-                continue
-
-            code = parts[0]
-            system = parts[1]
-            description = parts[2]
-
-            records.append(
-                {
-                    "Code": code,
-                    "Trouble Code System": system,
-                    "Condition Description": description
-                }
-            )
-
-    data = pd.DataFrame(records)
-
-    if data.empty:
-        raise ValueError(
-            "OBD-II dataset could not be loaded."
-        )
-
-    return data
+    return engine, obd
