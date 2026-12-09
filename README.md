@@ -1,76 +1,18 @@
+# My Vehicle Assistant
 
-# Agentic AI for Autonomous Vehicle Health Monitoring and Maintenance Management
+A prototype for accessible vehicle diagnostics and maintenance assistance. No API key or generative model required.
 
-## Project Overview
+## Deploy
+Use app.py as the Streamlit entry point. Keep the existing engine and OBD-II reference datasets in the repository root. Install requirements.txt.
 
-This project demonstrates an agentic system that monitors vehicle conditions, independently detects developing problems, conducts adaptive diagnostic investigations, and prepares maintenance responses with human oversight.
+Compared with Vehicle Health V2, add owner_agent.py, service_agent.py and test_owner.py, and replace app.py. The original agent, simulator, knowledge base, diagnostic tools, datasets and dependencies remain compatible.
 
-## Agent Capabilities
+## Experience
+- Describe a problem: keyword-based category suggestion, confirmed by the owner; no invented observations.
+- Warning light: choose an issue category, optionally provide known OBD-II codes.
+- Diagnostic agent: selects relevant questions, updates competing hypotheses, handles missing information and escalates. Detailed diagnosis currently covers cooling and oil pressure only.
+- Maintenance agent: selects service type and transport guidance, records preferences, optionally builds a user-triggered external map search, and prepares a local report for approval.
+- Monitoring demo: original synthetic time-series scenarios, automatic incident detection and adaptive investigation.
 
-- Simulated vehicle health monitoring
-- Independent incident detection
-- Autonomous goal establishment
-- Diagnostic tool selection
-- Competing hypothesis evaluation
-- Evidence-based replanning
-- Human-dependent evidence requests
-- Maintenance work-order preparation
-- Human-approved local work-order export
-
-## Application Architecture
-
-- app.py: Streamlit dashboard
-- agent.py: Agent decision-making and investigation
-- simulator.py: Synthetic vehicle monitoring scenarios
-- diagnostics.py: Sensor analysis and incident detection
-- diagnostic_knowledge.py: Hypotheses and evidence weights
-- maintenance.py: Maintenance coordination
-- data_loader.py: Reference dataset loading
-- test_agent.py: Automated backend tests
-
-## Running the Application
-
-Install dependencies:
-
-python -m pip install -r requirements.txt
-
-Launch the application:
-
-python -m streamlit run app.py
-
-## Demonstration Scenarios
-
-1. Cooling fan or airflow fault
-2. External coolant leak
-3. Coolant circulation restriction
-4. Oil-pressure warning
-5. Stable engine operation
-6. Insufficient diagnostic evidence
-
-## Agent Decision Policy
-
-The agent ranks untried diagnostic actions based on their ability to distinguish competing hypotheses, relative action costs, and availability of digital evidence.
-
-New observations update the hypothesis scores and influence subsequent action selection.
-
-The agent stops when a leading hypothesis has a sufficient evidence margin and corroborating observations. Otherwise, it escalates the unresolved investigation.
-
-## Limitations
-
-Vehicle telemetry and technician observations are synthetic.
-
-The engine reference dataset is not chronological vehicle history.
-
-Diagnostic evidence weights and monitoring thresholds are illustrative and have not been validated against manufacturer specifications.
-
-Sensor units are inferred from the reference dataset values.
-
-The system does not perform physical tests, control a real vehicle, contact repair facilities, or book real appointments.
-
-The current version does not use Generative AI.
-
-## Testing
-
-Run the automated backend tests:
-
-python -m unittest -v test_agent.py
+## Validation and limitations
+Run `python -m unittest -v test_agent.py test_owner.py`. The tests validate prototype behavior, not mechanical diagnosis accuracy. Owner inputs are unverified, telemetry and technician records in demo mode are synthetic, and diagnostic weights and thresholds are illustrative. No live vehicle connection, background monitoring, physical tests, verified provider search or appointment booking. External map search is user-triggered. No generative AI is currently used; optional structured complaint extraction can be added later. Do not treat outputs as vehicle-specific safety clearance.
