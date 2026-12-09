@@ -1,70 +1,94 @@
 
-from data_loader import SENSORS
+import numpy as np
+
+from diagnostic_knowledge import SYSTEMS, Z_LIMIT
 
 
-def compare_sensor(reference, key, value):
+def fit_baseline(frame):
+    baseline = {}
 
-    values = reference[SENSORS[key]].dropna()
+    for condition, group in frame.groupby("condition"):
+        baseline[condition] = {}
 
-    low, high = values.quantile([0.05, 0.95])
+        for spec in SYSTEMS.values():
+            sensor = spec["sensor"]
 
-    return {
-        'value': float(value),
-        'low': float(low),
-        'high': float(high),
-        'percentile': float(
-            (values <= value).mean() * 100
-        ),
-        'status': (
-            'below reference' if value < low
-            else 'above reference' if value > high
-            else 'within reference'
+            if len(group) < 12:
+                raise ValueError(
+                    "Need at least 12 readings per condition."
+                )
+
+            x = group[sensor].to_numpy(dtype=float)
+
+            center = float(np.median(x))
+
+            scale = max(
+                float(
+                    1.4826 * np.median(abs(x - center))
+                ),
+                spec["floor"]
+            )
+
+            baseline[condition][sensor] = {
+                "center": center,
+                "scale": scale
+            }
+
+    if set(baseline) != {"idle", "cruise"}:
+        raise ValueError(
+            "Both operating conditions are required."
         )
-    }
+
+    return baseline
 
 
-def lookup_codes(obd, codes):
-
+def assess_day(frame, baseline):
     result = {}
 
-    for code in codes:
+    for system, spec in SYSTEMS.items():
+        readings = []
 
-        matches = obd.loc[
-            obd['Code'].str.strip().str.upper()
-            == code.upper(),
-            'Condition Description'
-        ]
+        for r in frame.itertuples(index=False):
+            value = float(
+                getattr(r, spec["sensor"])
+            )
 
-        result[code] = (
-            list(dict.fromkeys(matches.tolist()))
-            or ['Not found in reference dataset']
-        )
+            b = baseline[r.condition][spec["sensor"]]
+
+            z = (
+                spec["direction"]
+                * (value - b["center"])
+                / b["scale"]
+            )
+
+            urgent = (
+                spec["direction"]
+                * (value - spec["limit"])
+                >= 0
+            )
+
+            readings.append({
+                "condition": r.condition,
+                "value": value,
+                "baseline": b["center"],
+                "z": float(z),
+                "urgent": bool(urgent)
+            })
+
+        result[system] = {
+            "z": max(r["z"] for r in readings),
+
+            "urgent": any(
+                r["urgent"] for r in readings
+            ),
+
+            "abnormal_conditions": [
+                r["condition"]
+                for r in readings
+                if r["z"] >= Z_LIMIT
+            ],
+
+            "readings": readings
+        }
 
     return result
-
-
-def detect_event(history):
-
-    if not history:
-        return None
-
-    if history[-1]['oil_warning']:
-        return 'oil'
-
-    if len(history) >= 3:
-
-        recent = [
-            s['coolant_temperature']
-            for s in history[-3:]
-        ]
-
-        # Demonstration threshold.
-        # Not a universal manufacturer specification.
-
-        if (
-            recent[-1] >= 105
-            and recent[0] < recent[1] < recent[2]
-        ):
-            return 'cooling'
-
-    return None
