@@ -1,654 +1,453 @@
+
 from diagnostics import (
-    analyze_case_sensor,
-    lookup_obd_code
+    detect_event,
+    compare_sensor,
+    lookup_codes
 )
 
 from diagnostic_knowledge import (
-    detect_symptoms,
-    determine_primary_system,
-    get_combined_assessment,
-    get_context_question,
-    get_symptom_knowledge,
-    get_recommended_evidence,
-    get_candidate_hypotheses
+    HYPOTHESES,
+    TOOLS
 )
 
+from maintenance import draft_work_order
 
-class DiagnosticAgent:
 
-    def __init__(
-        self,
-        goal,
-        reference_data,
-        case_data,
-        obd_data=None,
-        obd_code=None,
-        symptoms="",
-        context=None,
-        smoke_location=None
-    ):
+class VehicleHealthAgent:
 
-        self.original_goal = goal
-        self.reference_data = reference_data
-        self.case_data = case_data
-        self.obd_data = obd_data
-        self.obd_code = obd_code
-        self.symptom_text = symptoms
+    def __init__(self, reference, obd):
 
-        # General diagnostic context replaces symptom-specific
-        # constructor parameters. smoke_location is retained only
-        # for compatibility with the current Streamlit app.
-        self.context = context.copy() if context else {}
+        self.reference = reference
+        self.obd = obd
 
-        if smoke_location and "white smoke" not in self.context:
-            self.context["white smoke"] = smoke_location
+        self.history = []
+        self.system = None
+        self.status = 'monitoring'
 
-        self.detected_symptoms = detect_symptoms(symptoms)
+        self.scores = {}
+        self.observations = []
+        self.trace = []
+        self.used = set()
+        self.missing = []
 
-        if self.detected_symptoms:
-            self.goal = determine_primary_system(
-                self.detected_symptoms
-            )
-        else:
-            self.goal = goal
+        self.pending = None
+        self.conclusion = ''
+        self.work_order = None
 
-        self.state = {
-            "goal": self.goal,
-            "original_goal": goal,
-            "detected_symptoms": self.detected_symptoms,
-            "context": self.context,
-            "actions_taken": [],
-            "observations": [],
-            "abnormal_sensors": [],
-            "normal_sensors": [],
-            "missing_sensors": [],
-            "missing_context": [],
-            "reasoning_log": [],
-            "candidate_hypotheses": [],
-            "recommended_evidence": [],
-            "symptom_interpretation": None,
-            "needs_context": False,
-            "context_question": None,
-            "context_options": [],
-            "context_symptom": None,
-            "status": "investigating"
-        }
+        self.goal = (
+            'Monitor vehicle and detect developing incidents'
+        )
+
 
     # ======================================================
-    # SENSOR CONFIGURATION
+    # AGENT ACTIVITY LOG
     # ======================================================
 
-    def sensor_configuration(self):
+    def log(self, message):
 
-        return {
-            "rpm": {
-                "case_key": "rpm",
-                "column": "Engine rpm",
-                "tool_name": "RPM Analysis"
-            },
-            "coolant_temperature": {
-                "case_key": "coolant_temperature",
-                "column": "Coolant temp",
-                "tool_name": "Coolant Temperature Analysis"
-            },
-            "coolant_pressure": {
-                "case_key": "coolant_pressure",
-                "column": "Coolant pressure",
-                "tool_name": "Coolant Pressure Analysis"
-            },
-            "oil_pressure": {
-                "case_key": "oil_pressure",
-                "column": "Lub oil pressure",
-                "tool_name": "Lubrication Oil Pressure Analysis"
-            },
-            "oil_temperature": {
-                "case_key": "oil_temperature",
-                "column": "lub oil temp",
-                "tool_name": "Lubrication Oil Temperature Analysis"
-            },
-            "fuel_pressure": {
-                "case_key": "fuel_pressure",
-                "column": "Fuel pressure",
-                "tool_name": "Fuel Pressure Analysis"
-            }
-        }
+        self.trace.append(message)
+
 
     # ======================================================
-    # AVAILABLE DATA
+    # MONITORING AND INCIDENT DETECTION
     # ======================================================
 
-    def measurement_available(self, action):
+    def ingest(self, reading):
 
-        config = self.sensor_configuration().get(action)
-
-        if not config:
-            return False
-
-        value = self.case_data.get(config["case_key"])
-
-        return value is not None
-
-    # ======================================================
-    # KNOWLEDGE HELPERS
-    # ======================================================
-
-    def symptom_measurements(self):
-        """Return sensor actions relevant to the detected symptoms."""
-
-        measurements = []
-
-        for symptom in self.detected_symptoms:
-            knowledge = get_symptom_knowledge(symptom) or {}
-
-            for measurement in knowledge.get(
-                "related_measurements",
-                []
-            ):
-                if (
-                    measurement in self.sensor_configuration()
-                    and measurement not in measurements
-                ):
-                    measurements.append(measurement)
-
-        return measurements
-
-    def goal_measurements(self):
-        """Fallback sensor priorities when symptom knowledge is absent."""
-
-        if self.goal == "cooling_condition":
-            return [
-                "coolant_temperature",
-                "coolant_pressure",
-                "rpm"
-            ]
-
-        if self.goal == "lubrication_condition":
-            return [
-                "oil_pressure",
-                "oil_temperature",
-                "rpm"
-            ]
-
-        if self.goal == "fuel_condition":
-            return [
-                "fuel_pressure",
-                "rpm"
-            ]
-
-        # General investigation no longer means "check everything."
-        # If there is no symptom-specific sensor guidance, RPM is the
-        # least invasive general operating measurement currently available.
-        return ["rpm"]
-
-    def relevant_measurements(self):
-        """Prefer symptom-specific measurements over broad goal defaults."""
-
-        symptom_actions = self.symptom_measurements()
-
-        if symptom_actions:
-            return symptom_actions
-
-        return self.goal_measurements()
-
-    # ======================================================
-    # SYMPTOM ANALYSIS
-    # ======================================================
-
-    def analyze_symptoms(self):
-
-        if not self.detected_symptoms:
-            self.state["reasoning_log"].append(
-                "No recognized diagnostic symptoms were identified "
-                "in the symptom description. The investigation will "
-                "remain general and will avoid assigning a specific "
-                "mechanical cause."
-            )
+        if self.status != 'monitoring':
             return
 
-        self.state["reasoning_log"].append(
-            "Detected symptoms: "
-            + ", ".join(self.detected_symptoms)
-            + "."
-        )
+        self.history.append(reading)
 
-        self.state["reasoning_log"].append(
-            "The reported symptoms selected the initial diagnostic "
-            f"direction: {self.goal}."
-        )
+        event = detect_event(self.history)
 
-        # Start with symptom-level hypotheses and evidence requirements.
-        # These are possibilities supplied by the structured knowledge
-        # base, not confirmed diagnoses.
-        self.state["candidate_hypotheses"] = (
-            get_candidate_hypotheses(self.detected_symptoms)
-        )
-
-        self.state["recommended_evidence"] = (
-            get_recommended_evidence(self.detected_symptoms)
-        )
-
-        # Ask for the first missing context item defined by the
-        # diagnostic knowledge layer.
-        context_request = get_context_question(
-            self.detected_symptoms
-        )
-
-        if context_request:
-            symptom = context_request["symptom"]
-            supplied = self.context.get(symptom)
-
-            if not supplied or str(supplied).lower() == "unknown":
-                self.state["needs_context"] = True
-                self.state["context_symptom"] = symptom
-                self.state["context_question"] = (
-                    context_request["question"]
-                )
-                self.state["context_options"] = (
-                    context_request["options"]
-                )
-                self.state["missing_context"].append(symptom)
-
-                self.state["reasoning_log"].append(
-                    f"Additional context is needed for {symptom}: "
-                    f"{context_request['question']}"
-                )
-            else:
-                self.state["reasoning_log"].append(
-                    f"Context provided for {symptom}: {supplied}."
-                )
-
-        # Existing multi-symptom assessment is currently defined for
-        # overheating + white smoke. Pull white-smoke location from the
-        # general context dictionary when it is available.
-        smoke_location = self.context.get("white smoke")
-
-        combined = get_combined_assessment(
-            self.detected_symptoms,
-            smoke_location
-        )
-
-        if combined:
-            self.state["candidate_hypotheses"] = combined[
-                "hypotheses"
-            ]
-            self.state["recommended_evidence"] = combined[
-                "recommended_evidence"
-            ]
-            self.state["symptom_interpretation"] = combined[
-                "interpretation"
-            ]
-
-            self.state["reasoning_log"].append(
-                "The reported symptom combination supports a more "
-                "specific diagnostic interpretation. The resulting "
-                "items remain candidate hypotheses until additional "
-                "evidence supports or contradicts them."
-            )
-
-    # ======================================================
-    # CHOOSE FIRST ACTION
-    # ======================================================
-
-    def choose_initial_action(self):
-
-        priority = self.relevant_measurements()
-
-        for action in priority:
-            if (
-                self.measurement_available(action)
-                and action not in self.state["actions_taken"]
-            ):
-                self.state["reasoning_log"].append(
-                    f"Selected {action} because it is available and "
-                    "is relevant to the reported symptom or current "
-                    "diagnostic direction."
-                )
-                return action
-
-        return "stop"
-
-    # ======================================================
-    # CHOOSE NEXT ACTION
-    # ======================================================
-
-    def choose_next_action(self):
-
-        if not self.state["observations"]:
-            return self.choose_initial_action()
-
-        actions_taken = self.state["actions_taken"]
-        last = self.state["observations"][-1]
-
-        if last.get("tool") == "OBD-II Code Lookup":
-            return "stop"
-
-        sensor = last.get("sensor")
-        status = last.get("status")
-
-        # --------------------------------------------------
-        # COOLING INVESTIGATION
-        # --------------------------------------------------
-
-        if self.goal == "cooling_condition":
-
-            if (
-                sensor == "Coolant temp"
-                and status == "Unusually High"
-                and self.measurement_available("coolant_pressure")
-                and "coolant_pressure" not in actions_taken
-            ):
-                self.state["reasoning_log"].append(
-                    "Coolant temperature was unusually high. "
-                    "Coolant pressure was selected next because it "
-                    "provides related cooling-system evidence."
-                )
-                return "coolant_pressure"
-
-            if (
-                sensor == "Coolant pressure"
-                and status in ["Unusually Low", "Unusually High"]
-                and self.measurement_available("rpm")
-                and "rpm" not in actions_taken
-            ):
-                self.state["reasoning_log"].append(
-                    "Coolant pressure was outside the reference range. "
-                    "Engine RPM was selected to add operating-condition "
-                    "context."
-                )
-                return "rpm"
-
-            return self.next_available(
-                self.relevant_measurements()
-            )
-
-        # --------------------------------------------------
-        # LUBRICATION INVESTIGATION
-        # --------------------------------------------------
-
-        if self.goal == "lubrication_condition":
-
-            if (
-                sensor == "Lub oil pressure"
-                and status in ["Unusually Low", "Unusually High"]
-                and self.measurement_available("oil_temperature")
-                and "oil_temperature" not in actions_taken
-            ):
-                self.state["reasoning_log"].append(
-                    "Oil pressure was outside the reference range. "
-                    "Oil temperature was selected as related "
-                    "lubrication-system evidence."
-                )
-                return "oil_temperature"
-
-            return self.next_available(
-                self.relevant_measurements()
-            )
-
-        # --------------------------------------------------
-        # FUEL INVESTIGATION
-        # --------------------------------------------------
-
-        if self.goal == "fuel_condition":
-
-            if (
-                sensor == "Fuel pressure"
-                and status in ["Unusually Low", "Unusually High"]
-                and self.measurement_available("rpm")
-                and "rpm" not in actions_taken
-            ):
-                self.state["reasoning_log"].append(
-                    "Fuel pressure was outside the reference range. "
-                    "Engine RPM was selected as additional operating "
-                    "evidence."
-                )
-                return "rpm"
-
-            return self.next_available(
-                self.relevant_measurements()
-            )
-
-        # --------------------------------------------------
-        # GENERAL / SYMPTOM-SPECIFIC INVESTIGATION
-        # --------------------------------------------------
-
-        # This is the major change from the previous agent. A general
-        # investigation no longer cycles through every sensor simply
-        # because it exists. It stays inside the measurements identified
-        # as relevant by the symptom knowledge layer.
-        return self.next_available(
-            self.relevant_measurements()
-        )
-
-    # ======================================================
-    # NEXT AVAILABLE MEASUREMENT
-    # ======================================================
-
-    def next_available(self, actions):
-
-        for action in actions:
-            if (
-                action not in self.state["actions_taken"]
-                and self.measurement_available(action)
-            ):
-                self.state["reasoning_log"].append(
-                    f"Selected {action} as the next available "
-                    "relevant measurement."
-                )
-                return action
-
-        return "stop"
-
-    # ======================================================
-    # EXECUTE ACTION
-    # ======================================================
-
-    def execute_action(self, action):
-
-        config = self.sensor_configuration()[action]
-        actual_value = self.case_data[config["case_key"]]
-
-        return analyze_case_sensor(
-            self.reference_data,
-            config["column"],
-            actual_value,
-            config["tool_name"]
-        )
-
-    # ======================================================
-    # UPDATE STATE
-    # ======================================================
-
-    def update_state(self, action, observation):
-
-        self.state["actions_taken"].append(action)
-        self.state["observations"].append(observation)
-
-        if observation["status"] in [
-            "Unusually Low",
-            "Unusually High"
-        ]:
-            self.state["abnormal_sensors"].append(action)
-
-            self.state["reasoning_log"].append(
-                f"{observation['sensor']} was classified as "
-                f"{observation['status']} relative to the reference "
-                "dataset. This is treated as abnormal evidence, not "
-                "as proof of a specific mechanical failure."
-            )
-        else:
-            self.state["normal_sensors"].append(action)
-
-            self.state["reasoning_log"].append(
-                f"{observation['sensor']} was within the current "
-                "reference range. This measurement alone does not "
-                "rule out the reported symptom or its possible causes."
-            )
-
-    # ======================================================
-    # OBD-II INVESTIGATION
-    # ======================================================
-
-    def investigate_obd(self):
-
-        if not self.obd_code or self.obd_data is None:
+        if not event:
             return
 
-        result = lookup_obd_code(
-            self.obd_code,
-            self.obd_data
+        self.system = event
+        self.status = 'investigating'
+
+        self.goal = (
+            f'Investigate {event} incident '
+            'and coordinate a safe response'
         )
 
-        self.state["actions_taken"].append("obd_lookup")
-        self.state["observations"].append(result)
+        self.scores = dict.fromkeys(
+            HYPOTHESES[event],
+            0
+        )
 
-        if result["found"]:
-            self.state["reasoning_log"].append(
-                f"OBD-II code {result['code']} was found and added "
-                "to the diagnostic evidence."
-            )
-        else:
-            self.state["reasoning_log"].append(
-                f"OBD-II code {result['code']} was not found in the "
-                "available reference dataset."
-            )
+        self.log(
+            f'Incident triggered independently at '
+            f'simulated minute {reading["minute"]}: {event}.'
+        )
 
-    # ======================================================
-    # MISSING INFORMATION
-    # ======================================================
+        self.log(
+            'Safety response: stop operation safely; '
+            'do not run physical tests or open a hot '
+            'cooling system. Use professional assistance.'
+        )
 
-    def identify_missing_information(self):
+        key = (
+            'oil_pressure'
+            if event == 'oil'
+            else 'coolant_temperature'
+        )
 
-        important = self.relevant_measurements()
-        missing = []
+        comparison = compare_sensor(
+            self.reference,
+            key,
+            reading[key]
+        )
 
-        for action in important:
-            if not self.measurement_available(action):
-                missing.append(
-                    self.sensor_configuration()[action]["column"]
-                )
+        self.observations.append({
+            'action': 'reference_comparison',
+            'sensor': key,
+            **comparison
+        })
 
-        self.state["missing_sensors"] = missing
+        self.log(
+            f'{key}: {comparison["value"]} '
+            f'({comparison["status"]}); '
+            'empirical comparison only.'
+        )
 
-        if missing:
-            self.state["reasoning_log"].append(
-                "Relevant sensor evidence is currently unavailable: "
-                + ", ".join(missing)
-                + "."
-            )
-
-        if self.state["needs_context"]:
-            self.state["reasoning_log"].append(
-                "The investigation also requires additional symptom "
-                "context before the diagnostic direction can be "
-                "narrowed further."
-            )
 
     # ======================================================
-    # FINAL ASSESSMENT
+    # HYPOTHESIS RANKING
     # ======================================================
 
-    def build_assessment(self):
+    def ranked(self):
 
-        abnormal = []
-        normal = []
-        obd_evidence = []
+        return sorted(
+            self.scores.items(),
+            key=lambda item: -item[1]
+        )
 
-        for observation in self.state["observations"]:
 
-            if observation.get("tool") == "OBD-II Code Lookup":
-                if observation.get("found"):
-                    obd_evidence.append({
-                        "code": observation["code"],
-                        "system": observation["system"],
-                        "description": observation["description"]
-                    })
+    # ======================================================
+    # ACTION PRIORITIZATION
+    # ======================================================
+
+    def action_priority(self, action):
+
+        _, kind, cost, outcomes = TOOLS[
+            self.system
+        ][action]
+
+        ranked = self.ranked()
+
+        peak = ranked[0][1]
+
+        active = {
+            name
+            for name, score in ranked
+            if score >= peak - 5
+        } | {
+            name
+            for name, _ in ranked[:2]
+        }
+
+        indexes = [
+            i
+            for i, name in enumerate(
+                HYPOTHESES[self.system]
+            )
+            if name in active
+        ]
+
+        spreads = [
+
+            max(weights[i] for i in indexes)
+            - min(weights[i] for i in indexes)
+
+            for weights in outcomes.values()
+        ]
+
+        return (
+            (max(spreads) / cost if spreads else 0)
+            + (2 if kind == 'digital' else 0)
+        )
+
+
+    def select_action(self):
+
+        candidates = [
+            action
+            for action in TOOLS[self.system]
+            if action not in self.used
+        ]
+
+        if not candidates:
+            return None
+
+        return max(
+            candidates,
+            key=self.action_priority
+        )
+
+
+    # ======================================================
+    # EVIDENCE EVALUATION
+    # ======================================================
+
+    def record(self, action, outcome, detail=None):
+
+        _, kind, _, outcomes = TOOLS[
+            self.system
+        ][action]
+
+        self.used.add(action)
+
+        self.observations.append({
+            'action': action,
+            'outcome': outcome,
+            'detail': detail
+        })
+
+        if outcome not in outcomes:
+
+            self.missing.append(action)
+
+            self.log(
+                f'{action}: unavailable; '
+                'no score change. Replanning.'
+            )
+
+            return
+
+        for name, weight in zip(
+            HYPOTHESES[self.system],
+            outcomes[outcome]
+        ):
+
+            self.scores[name] += weight
+
+        top = self.ranked()[0]
+
+        self.log(
+            f'{action}: {outcome}. '
+            f'Updated leading hypothesis: '
+            f'{top[0]} (score {top[1]}).'
+        )
+
+
+    # ======================================================
+    # STOPPING CRITERIA
+    # ======================================================
+
+    def sufficiently_supported(self):
+
+        ranked = self.ranked()
+
+        leader = ranked[0][0]
+
+        i = HYPOTHESES[
+            self.system
+        ].index(leader)
+
+        support = []
+
+        for obs in self.observations:
+
+            action = obs.get('action')
+            outcome = obs.get('outcome')
+
+            if action not in TOOLS[self.system]:
                 continue
 
-            evidence = {
-                "sensor": observation["sensor"],
-                "value": observation["actual_value"],
-                "status": observation["status"],
-                "percentile": observation["percentile"]
-            }
+            _, kind, _, outcomes = TOOLS[
+                self.system
+            ][action]
 
-            if observation["status"] in [
-                "Unusually Low",
-                "Unusually High"
-            ]:
-                abnormal.append(evidence)
+            if (
+                outcome in outcomes
+                and outcomes[outcome][i] > 0
+            ):
+
+                support.append((
+                    kind,
+                    outcomes[outcome][i]
+                ))
+
+        return (
+            len(support) >= 2
+
+            and any(
+                kind == 'physical' and weight >= 2
+                for kind, weight in support
+            )
+
+            and ranked[0][1] - ranked[1][1] >= 5
+        )
+
+
+    # ======================================================
+    # FINAL ASSESSMENT AND MAINTENANCE
+    # ======================================================
+
+    def finish(self, supported):
+
+        self.status = 'service_plan_ready'
+        self.pending = None
+
+        self.conclusion = (
+
+            f'Leading hypothesis: {self.ranked()[0][0]}. '
+            'Requires professional confirmation.'
+
+            if supported
+
+            else
+
+            'Evidence insufficient for a supported leading '
+            'diagnosis. Escalate for professional inspection.'
+        )
+
+        self.log(
+            'Stopping criterion: ' + (
+
+                'corroborated leading hypothesis; '
+                'further tests deferred.'
+
+                if supported
+
+                else
+
+                'available investigative actions exhausted '
+                'or deferred; unresolved escalation.'
+            )
+        )
+
+        self.work_order = draft_work_order(self)
+
+        self.log(
+            'Prepared a local maintenance work order. '
+            'No appointment booked or information sent.'
+        )
+
+
+    # ======================================================
+    # AUTONOMOUS INVESTIGATION STEP
+    # ======================================================
+
+    def step(self, scenario):
+
+        if self.status != 'investigating':
+            return
+
+        if self.sufficiently_supported():
+
+            self.finish(True)
+            return
+
+        action = self.select_action()
+
+        if action is None:
+
+            self.finish(False)
+            return
+
+        label, kind, _, _ = TOOLS[
+            self.system
+        ][action]
+
+        self.log(
+            f'Selected {label} '
+            f'(priority {self.action_priority(action):.2f}); '
+            'prioritizing evidence that distinguishes '
+            'competing hypotheses.'
+        )
+
+        if kind == 'physical':
+
+            self.pending = action
+            self.status = 'awaiting_evidence'
+
+            return
+
+        if action == 'obd_scan':
+
+            codes = scenario.codes
+
+            if self.system == 'cooling':
+
+                outcome = (
+
+                    'fan_code'
+
+                    if 'P0480' in codes
+
+                    else 'overtemp_only'
+
+                    if 'P0217' in codes
+
+                    else 'none'
+                )
+
             else:
-                normal.append(evidence)
 
-        return {
-            "detected_symptoms": self.detected_symptoms,
-            "context": self.context,
-            "abnormal_evidence": abnormal,
-            "within_reference": normal,
-            "obd_evidence": obd_evidence,
-            "candidate_hypotheses": self.state[
-                "candidate_hypotheses"
-            ],
-            "recommended_evidence": self.state[
-                "recommended_evidence"
-            ],
-            "symptom_interpretation": self.state[
-                "symptom_interpretation"
-            ],
-            "missing_information": self.state[
-                "missing_sensors"
-            ],
-            "missing_context": self.state[
-                "missing_context"
-            ],
-            "needs_context": self.state[
-                "needs_context"
-            ],
-            "context_symptom": self.state[
-                "context_symptom"
-            ],
-            "context_question": self.state[
-                "context_question"
-            ],
-            "context_options": self.state[
-                "context_options"
-            ],
-            "reasoning_log": self.state[
-                "reasoning_log"
-            ]
-        }
+                outcome = (
+
+                    'low_pressure_code'
+
+                    if 'P0524' in codes
+
+                    else 'none'
+                )
+
+            self.record(
+                action,
+                outcome,
+                lookup_codes(self.obd, codes)
+            )
+
+        else:
+
+            self.record(
+                action,
+                scenario.available_records.get(
+                    action,
+                    'unavailable'
+                )
+            )
+
 
     # ======================================================
-    # MAIN INVESTIGATION
+    # HUMAN-DEPENDENT EVIDENCE
     # ======================================================
 
-    def investigate(self):
+    def submit_evidence(self, scenario, provide=True):
 
-        # 1. Interpret the reported symptoms and determine whether
-        #    additional context is required.
-        self.analyze_symptoms()
+        if self.status != 'awaiting_evidence':
+            return
 
-        # 2. Determine which symptom-relevant measurements have not
-        #    been supplied with the case.
-        self.identify_missing_information()
+        action = self.pending
+        self.pending = None
 
-        # 3. Investigate only the relevant sensor evidence that is
-        #    actually available.
-        while self.state["status"] == "investigating":
+        outcome = (
 
-            action = self.choose_next_action()
+            scenario.physical_results.get(
+                action,
+                'unavailable'
+            )
 
-            if action == "stop":
-                self.state["status"] = "complete"
-                break
+            if provide
 
-            observation = self.execute_action(action)
-            self.update_state(action, observation)
+            else 'unavailable'
+        )
 
-        # 4. Add OBD-II evidence when the user supplied a code.
-        self.investigate_obd()
+        self.record(
 
-        # 5. Build a structured assessment that keeps observations,
-        #    hypotheses, missing evidence, and context separate.
-        self.state["assessment"] = self.build_assessment()
+            action,
 
-        return self.state
+            outcome,
+
+            'Simulated technician record'
+
+            if provide
+
+            else 'User deferred request'
+        )
+
+        self.status = 'investigating'
