@@ -1,136 +1,70 @@
-def analyze_case_sensor(
-    data,
-    column,
-    actual_value,
-    tool_name
-):
 
-    values = data[column].dropna()
+from data_loader import SENSORS
 
-    # Reference statistics
-    mean = values.mean()
-    median = values.median()
-    minimum = values.min()
-    maximum = values.max()
-    standard_deviation = values.std()
 
-    # Use the central 90% of the reference
-    # dataset as the comparative reference range.
-    lower_bound = values.quantile(0.05)
-    upper_bound = values.quantile(0.95)
+def compare_sensor(reference, key, value):
 
-    # Determine where the actual case value
-    # falls within the reference dataset.
-    percentile = (
-        (values <= actual_value).mean()
-        * 100
-    )
+    values = reference[SENSORS[key]].dropna()
 
-    # Classify the case measurement.
-    if actual_value < lower_bound:
-
-        status = "Unusually Low"
-
-    elif actual_value > upper_bound:
-
-        status = "Unusually High"
-
-    else:
-
-        status = "Within Reference Range"
-
+    low, high = values.quantile([0.05, 0.95])
 
     return {
-        "tool": tool_name,
-        "sensor": column,
-        "actual_value": round(
-            actual_value,
-            2
+        'value': float(value),
+        'low': float(low),
+        'high': float(high),
+        'percentile': float(
+            (values <= value).mean() * 100
         ),
-        "status": status,
-        "percentile": round(
-            percentile,
-            1
-        ),
-        "records_analyzed": len(values),
-        "reference_mean": round(
-            mean,
-            2
-        ),
-        "reference_median": round(
-            median,
-            2
-        ),
-        "reference_minimum": round(
-            minimum,
-            2
-        ),
-        "reference_maximum": round(
-            maximum,
-            2
-        ),
-        "reference_lower": round(
-            lower_bound,
-            2
-        ),
-        "reference_upper": round(
-            upper_bound,
-            2
-        ),
-        "standard_deviation": round(
-            standard_deviation,
-            2
+        'status': (
+            'below reference' if value < low
+            else 'above reference' if value > high
+            else 'within reference'
         )
     }
 
 
-def lookup_obd_code(
-    code,
-    obd_data
-):
+def lookup_codes(obd, codes):
 
-    code = str(
-        code
-    ).upper().strip()
+    result = {}
 
+    for code in codes:
 
-    codes = (
-        obd_data["Code"]
-        .astype(str)
-        .str.upper()
-        .str.strip()
-    )
+        matches = obd.loc[
+            obd['Code'].str.strip().str.upper()
+            == code.upper(),
+            'Condition Description'
+        ]
 
+        result[code] = (
+            list(dict.fromkeys(matches.tolist()))
+            or ['Not found in reference dataset']
+        )
 
-    result = obd_data[
-        codes == code
-    ]
+    return result
 
 
-    if result.empty:
+def detect_event(history):
 
-        return {
-            "tool": "OBD-II Code Lookup",
-            "code": code,
-            "found": False,
-            "system": None,
-            "description": None
-        }
+    if not history:
+        return None
 
+    if history[-1]['oil_warning']:
+        return 'oil'
 
-    record = result.iloc[0]
+    if len(history) >= 3:
 
+        recent = [
+            s['coolant_temperature']
+            for s in history[-3:]
+        ]
 
-    return {
-        "tool": "OBD-II Code Lookup",
-        "code": code,
-        "found": True,
-        "system":
-            record[
-                "Trouble Code System"
-            ],
-        "description":
-            record[
-                "Condition Description"
-            ]
-    }
+        # Demonstration threshold.
+        # Not a universal manufacturer specification.
+
+        if (
+            recent[-1] >= 105
+            and recent[0] < recent[1] < recent[2]
+        ):
+            return 'cooling'
+
+    return None
