@@ -4,43 +4,64 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
 
-SENSORS = {
-    'rpm': 'Engine rpm',
-    'oil_pressure': 'Lub oil pressure',
-    'fuel_pressure': 'Fuel pressure',
-    'coolant_pressure': 'Coolant pressure',
-    'oil_temperature': 'lub oil temp',
-    'coolant_temperature': 'Coolant temp'
-}
-
-UNITS = {
-    'rpm': 'rpm',
-    'oil_pressure': 'bar',
-    'fuel_pressure': 'bar',
-    'coolant_pressure': 'bar',
-    'oil_temperature': '°C',
-    'coolant_temperature': '°C'
-}
+SENSORS = ("coolant_temp", "oil_pressure")
+CONDITIONS = ("idle", "cruise")
 
 
-def load_reference_data():
+def load_reference():
+    """Optional cross-sectional reference, not a time series."""
+    path = ROOT / "engine_data.csv"
+    return pd.read_csv(path) if path.exists() else None
 
-    engine = pd.read_csv(
-        ROOT / 'engine_data.csv',
-        sep='\t'
-    )
 
-    engine = engine[
-        list(SENSORS.values())
-    ].apply(pd.to_numeric, errors='raise')
+def validate_telemetry(frame):
+    required = {"vehicle_id", "day", "condition", *SENSORS}
 
-    obd = pd.read_csv(
-        ROOT / 'Powertrain Codes.csv',
-        sep='\t',
-        dtype=str
-    ).fillna('')
+    if not required.issubset(frame.columns) or frame.empty:
+        raise ValueError("Missing telemetry columns or records.")
 
-    if engine.empty or obd.empty:
-        raise ValueError('Reference data is empty')
+    f = frame.copy()
 
-    return engine, obd
+    for c in ("day", *SENSORS):
+        f[c] = pd.to_numeric(f[c], errors="raise")
+
+    if (
+        not f[list(required)].notna().all().all()
+        or not f[list(SENSORS)].abs().lt(float("inf")).all().all()
+        or not f.condition.isin(CONDITIONS).all()
+        or f.duplicated(["vehicle_id", "day", "condition"]).any()
+    ):
+        raise ValueError("Invalid, incomplete or duplicate telemetry.")
+
+    return f.sort_values(
+        ["day", "condition"]
+    ).reset_index(drop=True)
+
+
+def validate_fleet(frame):
+    required = {
+        "vehicle_id",
+        "platform",
+        "mileage",
+        "end_day",
+        "outcome",
+        "source"
+    }
+
+    if not required.issubset(frame.columns):
+        raise ValueError("Missing fleet columns.")
+
+    f = frame.copy()
+
+    if (
+        not f[list(required)].notna().all().all()
+        or f.vehicle_id.duplicated().any()
+        or not f.outcome.isin(["none", "cooling", "oil"]).all()
+        or not f.source.eq("synthetic_complete_90d").all()
+    ):
+        raise ValueError(
+            "Fleet needs one complete synthetic "
+            "90-day window per vehicle."
+        )
+
+    return f
