@@ -1641,4 +1641,463 @@ elif page == "Preventing problems":
             fraction
         )
 
-        sensor = comparison["
+        sensor = comparison["sensor"]
+
+        condition = st.radio(
+            "Operating condition",
+            ["idle", "cruise"],
+            horizontal=True,
+            format_func=str.title
+        )
+
+        treated = comparison["treated"]
+
+        wide = pd.DataFrame({
+
+            "No intervention": (
+                f[f.condition == condition]
+                .set_index("day")[sensor]
+            ),
+
+            "Modeled intervention": (
+                treated[
+                    treated.condition == condition
+                ]
+                .set_index("day")[sensor]
+            ),
+
+            "Simulated limit": (
+                SYSTEMS[system]["limit"]
+            )
+        })
+
+        plot_series(
+            wide,
+            SENSORS[sensor],
+
+            [
+                dict(
+                    day=day,
+                    event="Hypothetical intervention",
+                    color=AMBER
+                )
+            ]
+        )
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "Warning limit without intervention",
+            day_text(
+                comparison["untreated_day"]
+            )
+        )
+
+        b.metric(
+            "Warning limit with intervention",
+            day_text(
+                comparison["treated_day"]
+            )
+        )
+
+        st.caption(
+            "Limit crossing considers both idle "
+            "and cruise. The chart shows only "
+            "the chosen operating condition."
+        )
+
+        st.info(
+            "Intervention effectiveness is "
+            "assumed, not measured. Avoiding "
+            "a limit in simulation does not "
+            "prove an actual failure was prevented "
+            "or a vehicle's lifespan extended."
+        )
+
+
+# ==================================================
+# PAGE 6 — VEHICLE HISTORY
+# ==================================================
+
+elif page == "Vehicle history":
+
+    st.write(
+        "Follow the important milestones and "
+        "see how simulated repair feedback "
+        "updates the vehicle's learned baseline."
+    )
+
+    events = [
+        e["data"]
+        for e in mem.read(
+            run["vehicle"],
+            "activity"
+        )
+    ]
+
+    grouped = defaultdict(list)
+
+    for event in events:
+
+        grouped[event["day"]].append(event)
+
+    for day, items in grouped.items():
+
+        with st.expander(
+            f"Day {day} — {items[0]['task']}",
+            expanded=False
+        ):
+
+            for e in items:
+
+                st.write(
+                    f"**{e['agent']}** — "
+                    f"{e['task']}"
+                )
+
+    # ----------------------------------------------
+    # REPAIR FEEDBACK
+    # ----------------------------------------------
+
+    if reports and run["scenario"] in SYSTEMS:
+
+        st.subheader(
+            "Can the system recognize recovery?"
+        )
+
+        st.write(
+            "Generate a documented synthetic "
+            "repair outcome and check whether "
+            "new readings return to the learned "
+            "normal range."
+        )
+
+        if st.button(
+            "Simulate repair and verify outcome",
+            type="primary",
+            disabled=run["feedback"] is not None
+        ):
+
+            post = vehicle_stream(
+                run["scenario"],
+                run["seed"],
+                run["vehicle"],
+                repaired=True
+            )
+
+            run["feedback"] = (
+                run["coordinator"]
+                .monitor
+                .verify_repair(
+                    post,
+                    run["scenario"],
+                    True
+                )
+            )
+
+            run["post_repair"] = post
+
+            mem.add(
+                run["vehicle"],
+                "activity",
+
+                dict(
+                    day=int(post.day.max()),
+                    agent="Monitoring",
+
+                    task=(
+                        "Simulated repair stability: "
+                        f"{run['feedback']}"
+                    )
+                )
+            )
+
+            st.rerun()
+
+    if run["feedback"] is True:
+
+        st.success(
+            "Stable post-repair readings observed "
+            "in simulation; individualized "
+            "baseline updated."
+        )
+
+    elif run["feedback"] is False:
+
+        st.warning(
+            "Post-repair stability could "
+            "not be established."
+        )
+
+    if "post_repair" in run:
+
+        st.subheader(
+            "Before and after simulated repair"
+        )
+
+        sensor_plot(
+            pd.concat(
+                [f, run["post_repair"]],
+                ignore_index=True
+            ),
+            run["scenario"]
+        )
+
+    if engineering:
+
+        with st.expander(
+            "Complete learning records"
+        ):
+
+            st.json(
+                mem.read(
+                    run["vehicle"]
+                )
+            )
+
+    st.caption(
+        "History is stored in a temporary "
+        "session database. New demonstrations "
+        "create separate vehicles. No permanent "
+        "shared learning is claimed."
+    )
+
+
+# ==================================================
+# PAGE 7 — RESEARCH AND TESTING
+# ==================================================
+
+elif page == "Research & testing":
+
+    st.write(
+        "Compare the research methods against "
+        "simpler alternatives using reproducible "
+        "synthetic experiments."
+    )
+
+    repeats = st.slider(
+        "Trials per scenario",
+        2,
+        25,
+        10
+    )
+
+    st.caption(
+        f"{repeats * len(SCENARIOS)} "
+        "monitoring trials."
+    )
+
+    if st.button(
+        "Run comparative experiments",
+        type="primary"
+    ):
+
+        with st.spinner(
+            "Executing experiments..."
+        ):
+
+            st.session_state.experiments = (
+                benchmark(repeats),
+                population_benchmark(),
+                cost_benchmark()
+            )
+
+    if "experiments" in st.session_state:
+
+        results, scores, costs = (
+            st.session_state.experiments
+        )
+
+        faults = results[
+            results.fault
+        ]
+
+        matched = faults.dropna(
+            subset=[
+                "adaptive_day",
+                "fixed_day"
+            ]
+        )
+
+        # ------------------------------------------
+        # INDIVIDUAL MONITORING
+        # ------------------------------------------
+
+        st.subheader(
+            "Does individualized monitoring "
+            "detect deterioration earlier?"
+        )
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Individualized detection",
+            f"{faults.adaptive_day.notna().mean():.1%}"
+        )
+
+        b.metric(
+            "Fixed-limit detection",
+            f"{faults.fixed_day.notna().mean():.1%}"
+        )
+
+        c.metric(
+            "Mean early detection advantage",
+
+            (
+                f"{(matched.fixed_day-matched.adaptive_day).mean():.1f} days"
+
+                if len(matched)
+
+                else "N/A"
+            )
+        )
+
+        st.write(
+            "False-alert trial rates: "
+
+            f"individualized "
+            f"{results.adaptive_false_alarm.mean():.1%}; "
+
+            f"fixed-limit "
+            f"{results.fixed_false_alarm.mean():.1%}."
+        )
+
+        st.caption(
+            f"Completed trials: {len(results)} · "
+            f"Matched correct detections: {len(matched)}"
+        )
+
+        with st.expander(
+            "Monitoring trial results"
+        ):
+
+            st.dataframe(
+                results,
+                hide_index=True
+            )
+
+        st.download_button(
+            "Export monitoring results",
+            results.to_csv(index=False),
+            "monitoring_experiments.csv",
+            "text/csv"
+        )
+
+        # ------------------------------------------
+        # COLLECTIVE INTELLIGENCE
+        # ------------------------------------------
+
+        st.subheader(
+            "Does comparing similar vehicles "
+            "improve risk estimates?"
+        )
+
+        st.caption(
+            "Brier error measures probability "
+            "prediction error; lower is better."
+        )
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "Comparable vehicles",
+            f"{scores['cohort_error']:.6f}"
+        )
+
+        b.metric(
+            "All vehicles pooled",
+            f"{scores['pooled_error']:.6f}"
+        )
+
+        st.caption(
+            "One synthetic holdout experiment, "
+            "not evidence of statistical superiority."
+        )
+
+        # ------------------------------------------
+        # MAINTENANCE OPTIMIZATION
+        # ------------------------------------------
+
+        st.subheader(
+            "Can the model reduce expected "
+            "maintenance costs?"
+        )
+
+        with st.expander(
+            "Optimization experiment results"
+        ):
+
+            st.dataframe(
+                costs.round(4),
+                hide_index=True
+            )
+
+        st.caption(
+            "Unconstrained modeled benchmark, "
+            "distinct from the safety-constrained "
+            "active agent. Not measured savings."
+        )
+
+    if run is not None:
+
+        with st.expander(
+            "Current run: decision traces"
+        ):
+
+            st.json(reports)
+
+        with st.expander(
+            "Current run: raw telemetry"
+        ):
+
+            st.dataframe(
+                f,
+                hide_index=True
+            )
+
+    with st.expander(
+        "Methods and assumptions"
+    ):
+
+        st.write(
+            "24-day synthetic baseline; robust "
+            "median and median absolute deviation; "
+            "persistent deviation alerts; smoothed "
+            "comparable-cohort failure proportions; "
+            "assumed constant-hazard reliability "
+            "model and maintenance effects."
+        )
+
+        st.latex(
+            r"\min Z=E[C]+w_d E[D]"
+        )
+
+        st.write(
+            "Actual vehicle reliability, repair "
+            "effectiveness and lifespan extension "
+            "remain unvalidated."
+        )
+
+
+# ==================================================
+# INFORMATION TRANSPARENCY
+# ==================================================
+
+st.divider()
+
+with st.expander(
+    "Information sources and research status"
+):
+
+    st.write(
+        "Vehicle measurements and population "
+        "outcomes: synthetic. Costs, thresholds "
+        "and intervention effects: assumed. "
+        "Agent computations: executed by the "
+        "software. Real-world validation: pending."
+    )
+
+st.caption(
+    "VEHICLE INTELLIGENCE · "
+    "RESEARCH PROTOTYPE · SIMULATION ONLY"
+)
